@@ -31,6 +31,8 @@ test.describe('PeerLink V1 End-to-End', () => {
 
       // 1. Creator creates room and sees QR + invite URL + room code
       await creatorPage.getByTestId('create-room-btn').click();
+      await expect(creatorPage.getByTestId('room-code-display')).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+      await expect(creatorPage.getByTestId('room-expires')).toHaveText(/^\d{2}:\d{2}$/);
       const roomCode = (await creatorPage.getByTestId('room-code-display').textContent())?.trim() ?? '';
       expect(roomCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
       await expect(creatorPage.getByTestId('invite-qr')).toBeVisible();
@@ -111,6 +113,20 @@ test.describe('PeerLink V1 End-to-End', () => {
       await expect(participantPage.getByTestId('transfer-sha-resumable.bin')).toContainText(
         largeSha
       );
+
+      // 7. Theme switching (Light -> Dark -> System) without disrupting active session/transfers
+      await creatorPage.getByTestId('theme-btn-dark').click();
+      await expect(creatorPage.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await creatorPage.getByTestId('theme-btn-light').click();
+      await expect(creatorPage.locator('html')).toHaveAttribute('data-theme', 'light');
+      await expect(creatorPage.getByTestId('transfer-status-resumable.bin')).toHaveText('completed');
+
+      // Mobile viewport layout check (no horizontal overflow)
+      await creatorPage.setViewportSize({ width: 375, height: 812 });
+      const overflowPx = await creatorPage.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(overflowPx).toBeLessThanOrEqual(1);
     } finally {
       await creatorCtx.close();
       await participantCtx.close();

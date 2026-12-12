@@ -162,6 +162,9 @@ export class SocketIoSignalingClient implements TransportSignalingBridge {
   private readonly offerListeners = new Set<(sdp: RTCSessionDescriptionInit) => void>();
   private readonly answerListeners = new Set<(sdp: RTCSessionDescriptionInit) => void>();
   private readonly iceListeners = new Set<(candidate: RTCIceCandidateInit) => void>();
+  private bufferedOffers: RTCSessionDescriptionInit[] = [];
+  private bufferedAnswers: RTCSessionDescriptionInit[] = [];
+  private bufferedIce: RTCIceCandidateInit[] = [];
 
   public connect(params: {
     signalingUrl: string;
@@ -232,11 +235,19 @@ export class SocketIoSignalingClient implements TransportSignalingBridge {
     socket.on('rtc:offer', ({ sdp }) => {
       const normalized: RTCSessionDescriptionInit = { type: sdp.type };
       if (sdp.sdp !== undefined) normalized.sdp = sdp.sdp;
+      if (this.offerListeners.size === 0) {
+        this.bufferedOffers.push(normalized);
+        return;
+      }
       for (const cb of this.offerListeners) cb(normalized);
     });
     socket.on('rtc:answer', ({ sdp }) => {
       const normalized: RTCSessionDescriptionInit = { type: sdp.type };
       if (sdp.sdp !== undefined) normalized.sdp = sdp.sdp;
+      if (this.answerListeners.size === 0) {
+        this.bufferedAnswers.push(normalized);
+        return;
+      }
       for (const cb of this.answerListeners) cb(normalized);
     });
     socket.on('rtc:ice-candidate', ({ candidate }) => {
@@ -245,6 +256,10 @@ export class SocketIoSignalingClient implements TransportSignalingBridge {
       if (candidate.sdpMLineIndex !== undefined) normalized.sdpMLineIndex = candidate.sdpMLineIndex;
       if (candidate.usernameFragment !== undefined) {
         normalized.usernameFragment = candidate.usernameFragment;
+      }
+      if (this.iceListeners.size === 0) {
+        this.bufferedIce.push(normalized);
+        return;
       }
       for (const cb of this.iceListeners) cb(normalized);
     });
@@ -286,20 +301,38 @@ export class SocketIoSignalingClient implements TransportSignalingBridge {
 
   public onOffer(cb: (sdp: RTCSessionDescriptionInit) => void): Unsubscribe {
     this.offerListeners.add(cb);
+    if (this.bufferedOffers.length > 0) {
+      const pending = this.bufferedOffers;
+      this.bufferedOffers = [];
+      for (const sdp of pending) cb(sdp);
+    }
     return () => this.offerListeners.delete(cb);
   }
 
   public onAnswer(cb: (sdp: RTCSessionDescriptionInit) => void): Unsubscribe {
     this.answerListeners.add(cb);
+    if (this.bufferedAnswers.length > 0) {
+      const pending = this.bufferedAnswers;
+      this.bufferedAnswers = [];
+      for (const sdp of pending) cb(sdp);
+    }
     return () => this.answerListeners.delete(cb);
   }
 
   public onIceCandidate(cb: (candidate: RTCIceCandidateInit) => void): Unsubscribe {
     this.iceListeners.add(cb);
+    if (this.bufferedIce.length > 0) {
+      const pending = this.bufferedIce;
+      this.bufferedIce = [];
+      for (const c of pending) cb(c);
+    }
     return () => this.iceListeners.delete(cb);
   }
 
   public disconnect(): void {
+    this.bufferedOffers = [];
+    this.bufferedAnswers = [];
+    this.bufferedIce = [];
     if (this.socket) {
       this.socket.removeAllListeners();
       this.socket.disconnect();

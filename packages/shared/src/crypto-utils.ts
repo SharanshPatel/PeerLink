@@ -28,7 +28,13 @@ export function randomTokenBase64Url(byteLength = 32): string {
 }
 
 export function generateUuid(): string {
-  return globalThis.crypto.randomUUID();
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const bytes = randomBytes(16);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  return bytesToUuid(bytes);
 }
 
 export function uuidToBytes(uuid: string): Uint8Array {

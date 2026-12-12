@@ -15,12 +15,20 @@ import {
 import { PeerLinkErrorCode } from '@peerlink/shared';
 import type { DataStore } from '../repositories/interfaces.js';
 import type { RoomService } from '../services/room-service.js';
+import { createOriginValidator } from '../http/cors.js';
 
 interface SocketAuth {
   roomId: string;
   sessionId: string;
   sessionToken: string;
   role: ParticipantRole;
+}
+
+interface BufferedSignal {
+  fromSessionId: string;
+  offer?: ReturnType<typeof RtcOfferPayloadSchema.parse>['sdp'];
+  iceCandidates: Array<ReturnType<typeof RtcIceCandidatePayloadSchema.parse>['candidate']>;
+  updatedAt: number;
 }
 
 export class SignalingGateway {
@@ -30,6 +38,7 @@ export class SignalingGateway {
   >;
   private readonly roomService: RoomService;
   private readonly store: DataStore;
+  private readonly signalBuffer = new Map<string, Map<string, BufferedSignal>>();
 
   constructor(
     httpServer: HttpServer,
@@ -43,7 +52,7 @@ export class SignalingGateway {
     this.store = options.store;
     this.io = new SocketIoServer(httpServer, {
       cors: {
-        origin: options.clientOrigin,
+        origin: createOriginValidator(options.clientOrigin),
         methods: ['GET', 'POST']
       }
     });
@@ -111,6 +120,7 @@ export class SignalingGateway {
   }
 
   public notifyRoomExpired(roomId: string): void {
+    this.signalBuffer.delete(roomId);
     const channel = this.roomChannel(roomId);
     this.io.to(channel).emit('room:expired', {
       roomId,
@@ -120,6 +130,7 @@ export class SignalingGateway {
   }
 
   public notifyRoomTerminated(roomId: string, bySessionId: string): void {
+    this.signalBuffer.delete(roomId);
     const channel = this.roomChannel(roomId);
     this.io.to(channel).emit('room:terminated', {
       roomId,
@@ -170,6 +181,7 @@ export class SignalingGateway {
       try {
         const { room } = await this.roomService.getRoomForParticipant(roomId, auth.sessionToken);
         ack?.({ ok: true, room });
+        this.replayBufferedSignals(socket, roomId, auth.sessionId);
       } catch (err) {
         ack?.({ ok: false, error: err instanceof Error ? err.message : 'Error' });
       }
@@ -185,6 +197,7 @@ export class SignalingGateway {
         });
         return;
       }
+      this.recordBufferedOffer(auth.roomId, auth.sessionId, parsed.data.sdp);
       socket.to(this.roomChannel(auth.roomId)).emit('rtc:offer', {
         fromSessionId: auth.sessionId,
         sdp: parsed.data.sdp
@@ -211,6 +224,7 @@ export class SignalingGateway {
       const parsed = RtcIceCandidatePayloadSchema.safeParse(raw);
       if (!parsed.success || parsed.data.roomId !== auth.roomId) return;
       if (!(await this.isAuthorizedForRtc(auth))) return;
+      this.recordBufferedIce(auth.roomId, auth.sessionId, parsed.data.candidate);
       socket.to(this.roomChannel(auth.roomId)).emit('rtc:ice-candidate', {
         fromSessionId: auth.sessionId,
         candidate: parsed.data.candidate
@@ -283,6 +297,75 @@ export class SignalingGateway {
       );
     } catch {
       return false;
+    }
+  }
+
+  private recordBufferedOffer(
+    roomId: string,
+    fromSessionId: string,
+    sdp: ReturnType<typeof RtcOfferPayloadSchema.parse>['sdp']
+  ): void {
+    let bySender = this.signalBuffer.get(roomId);
+    if (!bySender) {
+      bySender = new Map();
+      this.signalBuffer.set(roomId, bySender);
+    }
+    bySender.set(fromSessionId, {
+      fromSessionId,
+      offer: sdp,
+      iceCandidates: [],
+      updatedAt: Date.now()
+    });
+  }
+
+  private recordBufferedIce(
+    roomId: string,
+    fromSessionId: string,
+    candidate: ReturnType<typeof RtcIceCandidatePayloadSchema.parse>['candidate']
+  ): void {
+    let bySender = this.signalBuffer.get(roomId);
+    if (!bySender) {
+      bySender = new Map();
+      this.signalBuffer.set(roomId, bySender);
+    }
+    let entry = bySender.get(fromSessionId);
+    if (!entry) {
+      entry = { fromSessionId, iceCandidates: [], updatedAt: Date.now() };
+      bySender.set(fromSessionId, entry);
+    }
+    entry.iceCandidates.push(candidate);
+    if (entry.iceCandidates.length > 64) {
+      entry.iceCandidates.shift();
+    }
+    entry.updatedAt = Date.now();
+  }
+
+  private replayBufferedSignals(
+    socket: Socket<SignalingClientToServerEvents, SignalingServerToClientEvents>,
+    roomId: string,
+    recipientSessionId: string
+  ): void {
+    const bySender = this.signalBuffer.get(roomId);
+    if (!bySender) return;
+    const now = Date.now();
+    for (const [senderId, entry] of bySender.entries()) {
+      if (senderId === recipientSessionId) continue;
+      if (now - entry.updatedAt > 60_000) {
+        bySender.delete(senderId);
+        continue;
+      }
+      if (entry.offer) {
+        socket.emit('rtc:offer', {
+          fromSessionId: entry.fromSessionId,
+          sdp: entry.offer
+        });
+      }
+      for (const candidate of entry.iceCandidates) {
+        socket.emit('rtc:ice-candidate', {
+          fromSessionId: entry.fromSessionId,
+          candidate
+        });
+      }
     }
   }
 

@@ -1,0 +1,652 @@
+/* ==========================================================================
+   PeerLink V1 — Warm Editorial Neumorphism Design System
+   ========================================================================== */
+
+/* 1. Font imports and declarations */
+:root {
+  --font-heading: 'Fraunces', Georgia, 'Times New Roman', serif;
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+  /* Spacing scale (4px increments) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* Corner radii */
+  --radius-input-sm: 10px;
+  --radius-button: 12px;
+  --radius-card-sm: 12px;
+  --radius-card: 16px;
+  --radius-panel: 20px;
+  --radius-dialog: 20px;
+  --radius-pill: 999px;
+
+  /* Motion */
+  --dur-fast: 150ms;
+  --dur-panel: 220ms;
+  --dur-progress: 260ms;
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 2. Light theme variables */
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  /* Surface tokens */
+  --bg: #D3D4C0;
+  --bg-elevated: #F3E4C9;
+  --bg-inset: #D3D4C0;
+  --bg-overlay: #F3E4C9;
+  --border: #C5C6B2;
+  --border-strong: #AEB09D;
+
+  /* Brand tokens */
+  --primary: #8B5E3C;
+  --primary-strong: #0A2947;
+  --primary-soft: #F3E4C9;
+  --secondary: #0A2947;
+  --secondary-soft: #D3D4C0;
+
+  /* Text tokens (WCAG 2.2 AA validated against #D3D4C0 and #F3E4C9) */
+  --text-heading: #0A2947;
+  --text-body: #0A2947;
+  --text-muted: #564D40;
+  --text-inverse: #F3E4C9;
+  --text-link: #0A2947;
+  --text-on-primary: #F3E4C9;
+
+  /* Semantic status colors (WCAG 2.2 AA contrast tokens for light surfaces) */
+  --status-connected: #1B634B;
+  --status-connected-bg: rgba(36, 125, 96, 0.13);
+  --status-pending: #754E31;
+  --status-pending-bg: rgba(139, 94, 60, 0.14);
+  --status-delayed: #87540B;
+  --status-delayed-bg: rgba(166, 106, 19, 0.15);
+  --status-error: #A82E3B;
+  --status-error-bg: rgba(196, 63, 77, 0.13);
+  --status-disconnected: #4E645A;
+  --status-disconnected-bg: rgba(113, 138, 126, 0.16);
+  --status-info: #226089;
+  --status-info-bg: rgba(50, 126, 175, 0.14);
+
+  /* 5. Shadow tokens — Light */
+  --sh-raised: 8px 8px 16px #BFC0AD, -8px -8px 16px #E7E8D4;
+  --sh-raised-sm: 4px 4px 9px #BFC0AD, -4px -4px 9px #E7E8D4;
+  --sh-inset: inset 5px 5px 10px #BFC0AD, inset -5px -5px 10px #E7E8D4;
+  --sh-pressed: inset 3px 3px 6px #BFC0AD, inset -3px -3px 6px #E7E8D4;
+  --sh-dialog: 0 22px 48px rgba(10, 41, 71, 0.22);
+
+  --focus-ring: #0A2947;
+  --backdrop: rgba(10, 41, 71, 0.36);
+}
+
+/* 3. Dark theme variables */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surface tokens */
+  --bg: #000000;
+  --bg-elevated: #282A3A;
+  --bg-inset: #000000;
+  --bg-overlay: #282A3A;
+  --border: #3C3E50;
+  --border-strong: #55566A;
+
+  /* Brand tokens */
+  --primary: #C69749;
+  --primary-strong: #C69749;
+  --primary-soft: #735F32;
+  --secondary: #C69749;
+  --secondary-soft: #282A3A;
+
+  /* Text tokens */
+  --text-heading: #F3E4C9;
+  --text-body: #F3E4C9;
+  --text-muted: #B9B2A2;
+  --text-inverse: #000000;
+  --text-link: #C69749;
+  --text-on-primary: #000000;
+
+  /* Semantic status colors — Dark */
+  --status-connected: #8ED4AD;
+  --status-connected-bg: rgba(142, 212, 173, 0.14);
+  --status-pending: #C69749;
+  --status-pending-bg: rgba(198, 151, 73, 0.16);
+  --status-delayed: #F0BF76;
+  --status-delayed-bg: rgba(240, 191, 118, 0.15);
+  --status-error: #FF8585;
+  --status-error-bg: rgba(255, 133, 133, 0.15);
+  --status-disconnected: #A8BDB1;
+  --status-disconnected-bg: rgba(168, 189, 177, 0.15);
+  --status-info: #8BBFE0;
+  --status-info-bg: rgba(139, 191, 224, 0.15);
+
+  /* 5. Shadow tokens — Dark */
+  --sh-raised: 8px 8px 16px #000000, -6px -6px 14px #343648;
+  --sh-raised-sm: 4px 4px 9px #000000, -3px -3px 8px #343648;
+  --sh-inset: inset 5px 5px 10px #000000, inset -4px -4px 9px #343648;
+  --sh-pressed: inset 3px 3px 6px #000000, inset -3px -3px 6px #343648;
+  --sh-dialog: 0 24px 56px rgba(0, 0, 0, 0.72);
+
+  --focus-ring: #C69749;
+  --backdrop: rgba(0, 0, 0, 0.72);
+}
+
+/* Base reset */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--bg);
+  color: var(--text-body);
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  transition:
+    background-color var(--dur-panel) var(--ease-standard),
+    color var(--dur-panel) var(--ease-standard);
+}
+
+/* 4. Typography */
+h1,
+h2,
+h3,
+h4,
+.font-editorial {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  color: var(--text-heading);
+  line-height: 1.2;
+  margin: 0;
+}
+
+.type-display {
+  font-family: var(--font-heading);
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 1.15;
+}
+
+h1,
+.type-h1 {
+  font-size: 32px;
+}
+
+h2,
+.type-h2 {
+  font-size: 26px;
+}
+
+h3,
+.type-h3 {
+  font-size: 22px;
+}
+
+h4,
+.type-h4 {
+  font-size: 18px;
+}
+
+.type-body-lg {
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.type-body {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.type-body-sm {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.type-label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.type-caption {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+/* 6. Surface utilities */
+.neu-card {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--sh-raised);
+  transition:
+    box-shadow var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-panel) var(--ease-standard),
+    border-color var(--dur-panel) var(--ease-standard);
+}
+
+.neu-panel {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--sh-raised);
+}
+
+.neu-card-sm {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-sm);
+  box-shadow: var(--sh-raised-sm);
+}
+
+.neu-inset {
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-sm);
+  box-shadow: var(--sh-inset);
+}
+
+.neu-selected {
+  background-color: var(--primary-soft);
+  border: 1px solid var(--primary);
+  box-shadow: var(--sh-pressed);
+}
+
+/* 7. Button styles */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-button);
+  border: 1px solid var(--border);
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    transform var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    opacity var(--dur-fast) var(--ease-standard);
+}
+
+.btn-sm {
+  min-height: 34px;
+  padding: 0 var(--space-3);
+  font-size: 13px;
+}
+
+.btn-primary {
+  background-color: var(--primary-strong);
+  color: var(--text-on-primary);
+  border-color: var(--primary-strong);
+  box-shadow: var(--sh-raised-sm);
+}
+
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow: var(--sh-pressed);
+}
+
+.neu-button,
+.btn-secondary {
+  background-color: var(--bg-elevated);
+  color: var(--text-heading);
+  border-color: var(--border);
+  box-shadow: var(--sh-raised-sm);
+}
+
+.neu-button:hover:not(:disabled),
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.neu-button:active:not(:disabled),
+.btn-secondary:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow: var(--sh-pressed);
+}
+
+.btn-destructive {
+  background-color: var(--status-error-bg);
+  color: var(--status-error);
+  border-color: var(--status-error);
+  box-shadow: var(--sh-raised-sm);
+}
+
+.btn-destructive:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.btn-destructive:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow: var(--sh-pressed);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+/* 8. Input styles */
+.input-field {
+  width: 100%;
+  min-height: 42px;
+  padding: var(--space-2) var(--space-3);
+  background-color: var(--bg-inset);
+  color: var(--text-body);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-input-sm);
+  box-shadow: var(--sh-inset);
+  font-family: var(--font-body);
+  font-size: 14px;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+.input-field::placeholder {
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.input-field:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.input-room-code {
+  text-align: center;
+  letter-spacing: 0.2em;
+  font-weight: 600;
+  font-size: 18px;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 9. Progress styles */
+.progress-track {
+  width: 100%;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border);
+  box-shadow: var(--sh-inset);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background-color: var(--primary);
+  transition: width var(--dur-progress) var(--ease-standard);
+}
+
+.progress-fill[data-status='completed'] {
+  background-color: var(--status-connected);
+}
+
+.progress-fill[data-status='failed'] {
+  background-color: var(--status-error);
+}
+
+.progress-fill[data-status='paused'],
+.progress-fill[data-status='interrupted'] {
+  background-color: var(--status-delayed);
+}
+
+/* Status badges */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: currentColor;
+  flex-shrink: 0;
+}
+
+.status-connected {
+  color: var(--status-connected);
+  background-color: var(--status-connected-bg);
+}
+
+.status-pending {
+  color: var(--status-pending);
+  background-color: var(--status-pending-bg);
+}
+
+.status-delayed {
+  color: var(--status-delayed);
+  background-color: var(--status-delayed-bg);
+}
+
+.status-error {
+  color: var(--status-error);
+  background-color: var(--status-error-bg);
+}
+
+.status-disconnected {
+  color: var(--status-disconnected);
+  background-color: var(--status-disconnected-bg);
+}
+
+.status-info {
+  color: var(--status-info);
+  background-color: var(--status-info-bg);
+}
+
+/* Drop zone */
+.drop-zone {
+  padding: var(--space-6);
+  border-radius: var(--radius-card);
+  border: 1.5px dashed var(--border-strong);
+  background-color: var(--bg-inset);
+  box-shadow: var(--sh-inset);
+  text-align: center;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
+}
+
+.drop-zone[data-active='true'] {
+  border-color: var(--primary);
+  background-color: var(--primary-soft);
+}
+
+/* Dialog / Modal */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background-color: var(--backdrop);
+  animation: fadeIn var(--dur-panel) var(--ease-standard);
+}
+
+.dialog-surface {
+  width: 100%;
+  max-width: 520px;
+  background-color: var(--bg-overlay);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-dialog);
+  box-shadow: var(--sh-dialog);
+  padding: var(--space-6);
+  animation: scaleIn var(--dur-panel) var(--ease-standard);
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes scaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 10. Focus and accessibility */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 11. Reduced-motion behavior */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 12. Responsive layout & utilities */
+.app-container {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-5) var(--space-12);
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  margin-bottom: var(--space-6);
+}
+
+.pairing-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-5);
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.transfer-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-4);
+}
+
+.truncate-filename {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (max-width: 1024px) {
+  .pairing-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .app-container {
+    padding: var(--space-4) var(--space-3) var(--space-10);
+  }
+  .app-header {
+    flex-direction: column;
+    align-items: stretch;
+    padding: var(--space-3) var(--space-4);
+  }
+  .pairing-grid {
+    grid-template-columns: 1fr;
+  }
+  .mobile-full-width {
+    width: 100%;
+  }
+  .type-h1,
+  h1 {
+    font-size: 26px;
+  }
+}

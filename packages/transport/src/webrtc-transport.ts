@@ -33,6 +33,7 @@ export class WebRtcTransport implements PeerTransport {
 
   private readonly controlReassembler = new TransportFrameReassembler();
   private readonly dataReassembler = new TransportFrameReassembler();
+  private pendingRemoteIceCandidates: RTCIceCandidateInit[] = [];
 
   private readonly controlListeners = new Set<(msg: Uint8Array) => void>();
   private readonly dataListeners = new Set<(msg: Uint8Array) => void>();
@@ -109,10 +110,11 @@ export class WebRtcTransport implements PeerTransport {
         if (settled) return;
         settled = true;
         unsubState();
+        const iceState = this.pc?.iceConnectionState ?? 'unknown';
         this.setState('failed');
         const err: TransportError = {
           code: PeerLinkErrorCode.CONNECTION_FAILED,
-          message: 'Timed out waiting for WebRTC data channels to open.',
+          message: `Timed out waiting for WebRTC data channels to open (ICE: ${iceState}). If testing across restrictive Wi-Fi/NATs, configure TURN_URLS or check firewall UDP rules.`,
           recoverable: true
         };
         this.emitError(err);
@@ -491,6 +493,14 @@ export class WebRtcTransport implements PeerTransport {
         await pc.setRemoteDescription(description);
         this.isSettingRemoteAnswerPending = false;
 
+        if (this.pendingRemoteIceCandidates.length > 0) {
+          const queued = this.pendingRemoteIceCandidates;
+          this.pendingRemoteIceCandidates = [];
+          for (const candidate of queued) {
+            await pc.addIceCandidate(candidate).catch(() => undefined);
+          }
+        }
+
         if (description.type === 'offer') {
           await pc.setLocalDescription();
           if (pc.localDescription) {
@@ -516,6 +526,10 @@ export class WebRtcTransport implements PeerTransport {
         void handleDescription(sdp);
       }),
       signaling.onIceCandidate(async (candidate) => {
+        if (!pc.remoteDescription) {
+          this.pendingRemoteIceCandidates.push(candidate);
+          return;
+        }
         try {
           await pc.addIceCandidate(candidate);
         } catch (err) {
@@ -568,6 +582,7 @@ export class WebRtcTransport implements PeerTransport {
       unsub();
     }
     this.unsubscribes.length = 0;
+    this.pendingRemoteIceCandidates = [];
     this.controlReassembler.clear();
     this.dataReassembler.clear();
     try {

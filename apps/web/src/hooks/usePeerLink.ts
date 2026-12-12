@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { PeerLinkClient, type PeerLinkClientSnapshot } from '@peerlink/core';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const DEFAULT_ORIGIN =
+  typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3001';
+const API_URL = import.meta.env.VITE_API_URL || DEFAULT_ORIGIN;
 const SIGNALING_URL = import.meta.env.VITE_SIGNALING_URL || API_URL;
 const DEFAULT_CHUNK_SIZE = Number(import.meta.env.VITE_DEFAULT_CHUNK_SIZE_BYTES) || 262_144;
 

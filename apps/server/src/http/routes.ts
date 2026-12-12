@@ -1,3 +1,4 @@
+import os from 'node:os';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { PeerLinkError, PeerLinkErrorCode, isPeerLinkError } from '@peerlink/shared';
@@ -44,6 +45,26 @@ export function createApiRouter(deps: {
 
   router.get('/health', (_req, res) => {
     res.json({ ok: true, service: 'peerlink-server' });
+  });
+
+  router.get('/network-info', (_req, res) => {
+    const interfaces = os.networkInterfaces();
+    const lanIps: string[] = [];
+    for (const entries of Object.values(interfaces)) {
+      if (!entries) continue;
+      for (const entry of entries) {
+        if (entry.family === 'IPv4' && !entry.internal) {
+          lanIps.push(entry.address);
+        }
+      }
+    }
+    // Prefer standard private Wi-Fi/Ethernet subnets (192.168.x.x, 10.x.x.x) first
+    lanIps.sort((a, b) => {
+      const score = (ip: string) =>
+        ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : ip.startsWith('172.') ? 2 : 3;
+      return score(a) - score(b);
+    });
+    res.json({ lanIps });
   });
 
   router.post('/rooms', async (_req, res, next) => {

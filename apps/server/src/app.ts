@@ -11,6 +11,7 @@ import { PostgresDataStore } from './repositories/postgres-store.js';
 import { RoomService } from './services/room-service.js';
 import { TurnService } from './services/turn-service.js';
 import { createApiRouter } from './http/routes.js';
+import { createOriginValidator } from './http/cors.js';
 import { SignalingGateway } from './signaling/gateway.js';
 
 export interface PeerLinkServerInstance {
@@ -47,9 +48,10 @@ export async function createPeerLinkServer(options?: {
 
   const app = express();
   app.use(helmet());
+  const originValidator = createOriginValidator(config.CLIENT_ORIGIN);
   app.use(
     cors({
-      origin: config.CLIENT_ORIGIN,
+      origin: originValidator,
       credentials: false
     })
   );
