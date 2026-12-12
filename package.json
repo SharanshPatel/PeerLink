@@ -1,0 +1,29 @@
+{
+  "name": "peerlink-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c blue,green \"npm run dev --workspace=@peerlink/server\" \"npm run dev --workspace=@peerlink/web\"",
+    "build": "npm run build -w @peerlink/shared && npm run build -w @peerlink/protocol && npm run build -w @peerlink/integrity && npm run build -w @peerlink/recovery && npm run build -w @peerlink/transport && npm run build -w @peerlink/transfer && npm run build -w @peerlink/core && npm run build -w @peerlink/server && npm run build -w @peerlink/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "test:integration": "npm run test:integration --workspace=@peerlink/server",
+    "test:e2e": "playwright test",
+    "db:migrate": "npm run db:migrate --workspace=@peerlink/server"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  }
+}
