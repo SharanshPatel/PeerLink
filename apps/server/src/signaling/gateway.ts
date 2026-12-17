@@ -176,30 +176,38 @@ export class SignalingGateway {
     this.activeSockets.set(socketKey, socket.id);
     this.signalBuffer.get(auth.roomId)?.delete(auth.sessionId);
 
-    await socket.join(this.roomChannel(auth.roomId));
-    await socket.join(this.sessionChannel(auth.roomId, auth.sessionId));
+    const setupPromise = (async () => {
+      await socket.join(this.roomChannel(auth.roomId));
+      await socket.join(this.sessionChannel(auth.roomId, auth.sessionId));
 
-    const existing = await this.store.findParticipant(auth.roomId, auth.sessionId);
-    if (
-      existing &&
-      existing.connectionStatus !== ParticipantConnectionStatus.PENDING_APPROVAL &&
-      existing.connectionStatus !== ParticipantConnectionStatus.REJECTED
-    ) {
-      await this.store.updateParticipantStatus(
-        auth.roomId,
-        auth.sessionId,
-        ParticipantConnectionStatus.CONNECTED
-      );
-      const room = await this.store.findRoomById(auth.roomId);
-      const participants = await this.store.listParticipantsByRoom(auth.roomId);
-      if (room && participants.length === 2 && participants.every((p) => p.connectionStatus === 'connected')) {
-        await this.store.updateRoom(room.id, { status: RoomStatus.ACTIVE });
+      if (this.activeSockets.get(socketKey) !== socket.id) return;
+
+      const existing = await this.store.findParticipant(auth.roomId, auth.sessionId);
+      if (
+        existing &&
+        existing.connectionStatus !== ParticipantConnectionStatus.PENDING_APPROVAL &&
+        existing.connectionStatus !== ParticipantConnectionStatus.REJECTED
+      ) {
+        await this.store.updateParticipantStatus(
+          auth.roomId,
+          auth.sessionId,
+          ParticipantConnectionStatus.CONNECTED
+        );
+        const room = await this.store.findRoomById(auth.roomId);
+        const participants = await this.store.listParticipantsByRoom(auth.roomId);
+        if (
+          room &&
+          participants.length === 2 &&
+          participants.every((p) => p.connectionStatus === 'connected')
+        ) {
+          await this.store.updateRoom(room.id, { status: RoomStatus.ACTIVE });
+        }
+        if (room) {
+          const refreshed = (await this.store.findRoomById(room.id))!;
+          this.broadcastRoomUpdate(this.roomService.toSnapshot(refreshed, participants));
+        }
       }
-      if (room) {
-        const refreshed = (await this.store.findRoomById(room.id))!;
-        this.broadcastRoomUpdate(this.roomService.toSnapshot(refreshed, participants));
-      }
-    }
+    })();
 
     socket.on('room:subscribe', async ({ roomId }, ack) => {
       if (roomId !== auth.roomId) {
@@ -207,6 +215,7 @@ export class SignalingGateway {
         return;
       }
       try {
+        await setupPromise;
         const currentParticipant = await this.store.findParticipant(roomId, auth.sessionId);
         if (
           currentParticipant &&
@@ -237,6 +246,7 @@ export class SignalingGateway {
     });
 
     socket.on('rtc:offer', async (raw) => {
+      await setupPromise.catch(() => undefined);
       const parsed = RtcOfferPayloadSchema.safeParse(raw);
       if (!parsed.success || parsed.data.roomId !== auth.roomId) return;
       if (!(await this.isAuthorizedForRtc(auth))) {
@@ -254,6 +264,7 @@ export class SignalingGateway {
     });
 
     socket.on('rtc:answer', async (raw) => {
+      await setupPromise.catch(() => undefined);
       const parsed = RtcOfferPayloadSchema.safeParse(raw);
       if (!parsed.success || parsed.data.roomId !== auth.roomId) return;
       if (!(await this.isAuthorizedForRtc(auth))) {
@@ -270,6 +281,7 @@ export class SignalingGateway {
     });
 
     socket.on('rtc:ice-candidate', async (raw) => {
+      await setupPromise.catch(() => undefined);
       const parsed = RtcIceCandidatePayloadSchema.safeParse(raw);
       if (!parsed.success || parsed.data.roomId !== auth.roomId) return;
       if (!(await this.isAuthorizedForRtc(auth))) return;
@@ -281,6 +293,7 @@ export class SignalingGateway {
     });
 
     socket.on('transfer:sync-state', async (raw) => {
+      await setupPromise.catch(() => undefined);
       const parsed = TransferSyncPayloadSchema.safeParse(raw);
       if (!parsed.success || parsed.data.roomId !== auth.roomId) return;
       if (!(await this.isAuthorizedForRtc(auth))) return;
@@ -324,11 +337,14 @@ export class SignalingGateway {
     });
 
     socket.on('disconnect', async () => {
-      const socketKey = `${auth.roomId}:${auth.sessionId}`;
       if (this.activeSockets.get(socketKey) !== socket.id) {
         return;
       }
       this.activeSockets.delete(socketKey);
+      await setupPromise.catch(() => undefined);
+      if (this.activeSockets.has(socketKey)) {
+        return;
+      }
       const p = await this.store.findParticipant(auth.roomId, auth.sessionId);
       if (!p || p.connectionStatus === ParticipantConnectionStatus.PENDING_APPROVAL) return;
       await this.store.updateParticipantStatus(
@@ -346,6 +362,8 @@ export class SignalingGateway {
         this.broadcastRoomUpdate(this.roomService.toSnapshot(updatedRoom, participants));
       }
     });
+
+    await setupPromise;
   }
 
   private async isAuthorizedForRtc(auth: SocketAuth): Promise<boolean> {

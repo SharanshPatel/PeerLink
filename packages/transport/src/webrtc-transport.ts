@@ -369,6 +369,8 @@ export class WebRtcTransport implements PeerTransport {
     }
 
     channel.onopen = () => {
+      const current = kind === 'control' ? this.controlChannel : this.dataChannel;
+      if (channel !== current || this.state === 'closed') return;
       if (this.areChannelsOpen()) {
         this.updateNegotiatedSctpCeiling();
         this.setState('connected');
@@ -376,15 +378,28 @@ export class WebRtcTransport implements PeerTransport {
     };
 
     channel.onclose = () => {
+      const current = kind === 'control' ? this.controlChannel : this.dataChannel;
+      if (channel !== current || this.state === 'closed') return;
       if (this.state === 'connected' || this.state === 'connecting') {
         this.setState('disconnected');
       }
     };
 
-    channel.onerror = () => {
+    channel.onerror = (event: Event) => {
+      const current = kind === 'control' ? this.controlChannel : this.dataChannel;
+      if (channel !== current || this.state === 'closed') return;
+      const rtcErr = (
+        event as Event & {
+          error?: { errorDetail?: string; message?: string; sctpCauseCode?: number };
+        }
+      ).error;
+      const detail = rtcErr?.errorDetail ?? rtcErr?.message ?? '';
+      const suffix = detail
+        ? ` (${detail}${rtcErr?.sctpCauseCode !== undefined ? `, sctp=${rtcErr.sctpCauseCode}` : ''})`
+        : '';
       this.emitError({
         code: PeerLinkErrorCode.CONNECTION_FAILED,
-        message: `WebRTC ${kind} data channel error`,
+        message: `WebRTC ${kind} data channel error${suffix}`,
         recoverable: true
       });
     };
@@ -619,20 +634,33 @@ export class WebRtcTransport implements PeerTransport {
     this.pendingRemoteIceCandidates = [];
     this.controlReassembler.clear();
     this.dataReassembler.clear();
-    try {
-      this.controlChannel?.close();
-    } catch {
-      // ignore
-    }
-    try {
-      this.dataChannel?.close();
-    } catch {
-      // ignore
-    }
-    try {
-      this.pc?.close();
-    } catch {
-      // ignore
+
+    const detachChannel = (ch: RTCDataChannel | null) => {
+      if (!ch) return;
+      ch.onopen = null;
+      ch.onclose = null;
+      ch.onerror = null;
+      ch.onmessage = null;
+      try {
+        ch.close();
+      } catch {
+        // ignore
+      }
+    };
+    detachChannel(this.controlChannel);
+    detachChannel(this.dataChannel);
+
+    if (this.pc) {
+      this.pc.onnegotiationneeded = null;
+      this.pc.onicecandidate = null;
+      this.pc.onconnectionstatechange = null;
+      this.pc.oniceconnectionstatechange = null;
+      this.pc.ondatachannel = null;
+      try {
+        this.pc.close();
+      } catch {
+        // ignore
+      }
     }
     this.controlChannel = null;
     this.dataChannel = null;

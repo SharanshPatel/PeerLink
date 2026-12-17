@@ -182,4 +182,56 @@ Record anything unexpected (speed drops at a certain % or file size, phone scree
   1. **Low LAN Speed (`~204 KB/s`):** Caused by strict default-durability IndexedDB transactions (`store.put`) flushing per `256 KiB` chunk on plain HTTP. Resolved by enabling `{ durability: 'relaxed' }` in `IndexedDbChunkStorage` / `IndexedDbRecoveryMetadataStore`, increasing IndexedDB-mode chunk sizes (`1 MiB` for `>= 8 MiB`), and pipelining SHA-256 chunk verification outside the write lock.
   2. **Mobile Header Overlap:** `PeerLink` wordmark overlapped the left edge of the `connected` badge on narrow mobile screens (~360px). Fixed in `AppShell.tsx` and `globals.css`.
   3. **Room Status Badge Stuck at `connecting`:** Approved signaling-connected participants did not transition from `'approved'` to `'connected'` until socket reconnect. Fixed in `SignalingGateway.notifyApprovalResult` and `room:subscribe` so room transitions to `active`.
-- **Final Completion Outcome:** *(Pending confirmation of completion duration / SHA-256 save check on phone; ready for Test Case 2 re-test with fixes applied.)*
+- **Final Completion Outcome:** Baseline single-file test superseded by subsequent bidirectional runs; telemetry captured in screenshots above.
+
+---
+
+### Test Case 2 — Diagnostic Session (`PHPP-9DRC`, Public Wi-Fi Profile Investigation)
+- **Date / Time:** `2026-12-18 01:55 IST` (`2026-12-17 20:24:26Z` UTC)
+- **Room Status:** `active` (`2 / 2` participants — confirming room status fix worked)
+- **Network Conditions:** Wi-Fi `Igris 14` (`10.139.192.248`, `NetworkCategory: Public`) with `TURN_URLS` unconfigured.
+- **Outcome:** ICE reached `Path: direct (287 ms)` over slow WAN/STUN hairpin, then aborted with `WebRTC control data channel error` before channel open (`0` files started).
+- **Fixes Applied:** Updated `WebRtcTransport` (`webrtc-transport.ts`) to detach stale channel handlers on close/reconnect and surface `RTCErrorEvent` details; fixed synchronous Socket.IO listener registration order in `SignalingGateway.handleConnection` (`gateway.ts`). Verified via Playwright E2E (`tests/e2e/peerlink.spec.ts`: `1/1 passed`, `27.5s`).
+
+---
+
+### Test Case 3 — 17-File Simultaneous Bidirectional Stress Test (`7UHK-QT6N`)
+- **Date / Window:** `2026-12-17 20:27:55Z` – `20:34:11Z` UTC (`2026-12-18 01:57` – `02:04 IST`)
+- **Session Topology:** Bidirectional Laptop (`creator`, Chrome `localhost` / OPFS) ↔ Android Phone (`participant`, Chrome LAN / IndexedDB) in Room `7UHK-QT6N` (`active`).
+- **Aggregate Load:** **17 files** queued/transferred across both directions (`448,382,544 bytes` / `427.6 MiB` / `448.4 MB` total):
+  - **8 completed** (SHA-256 verified)
+  - **1 verifying** (`Roxy.png`)
+  - **3 transferring** (`VID20260213233439.mp4` at `200/372` chunks = `~209.7 MB` persisted, plus `2` PNGs)
+  - **5 waiting approval** (remaining phone→laptop batch items awaiting individual accept)
+
+#### Complete File Log (`7UHK-QT6N` — Queried From PostgreSQL `transfers` + `transfer_recovery`)
+
+| # | File Name | Direction | Size | Chunk Size | Chunks Persisted | Final DB Status | Elapsed (`updated - created`) |
+|---:|---|---|---:|---:|---:|---|---:|
+| 1 | `VID20260213233439.mp4` | Phone → Laptop | `389.91 MB` (`389,909,683 B`) | `1 MiB` | `200 / 372` (`53.8%`) | `transferring` | `368.90s` (`322.99s` last ACK) |
+| 2 | `Sharansh_Patel_Resume (5).docx` | Laptop → Phone | `3.46 MB` (`3,463,152 B`) | `512 KiB` | `7 / 7` | `completed` | `286.62s` *(while concurrent)* |
+| 3 | `Gemini_Generated_Image_6cb400f914d713b2.png` | Laptop → Phone | `9.92 MB` (`9,921,635 B`) | `1 MiB` | `0 / 10` | `transferring` | `244.49s` |
+| 4 | `Gemini_Generated_Image_b41fe022cad509df.png` | Laptop → Phone | `9.51 MB` (`9,514,529 B`) | `1 MiB` | `10 / 10` | `completed` | `250.50s` *(while concurrent)* |
+| 5 | `Gemini_Generated_Image_30c26fba7180a5b4.png` | Laptop → Phone | `9.62 MB` (`9,624,442 B`) | `1 MiB` | `10 / 10` | `completed` | `250.40s` *(while concurrent)* |
+| 6 | `Gemini_Generated_Image_79780c4ad8e49415.png` | Laptop → Phone | `9.93 MB` (`9,929,334 B`) | `1 MiB` | `10 / 10` | `completed` | `250.39s` *(while concurrent)* |
+| 7 | `Gemini_Generated_Image_f8fea8a4a8c5fdf1.png` | Laptop → Phone | `5.48 MB` (`5,475,166 B`) | `512 KiB` | `11 / 11` | `completed` | `250.33s` *(while concurrent)* |
+| 8 | `Daays_ Same Vibes, More Memories.png` | Laptop → Phone | `2.27 MB` (`2,268,674 B`) | `512 KiB` | `0 / 5` | `transferring` | `244.47s` |
+| 9 | `Kill Bill (Whistle Sound FX) [Nl0zNLAbAPo].mp3` | Laptop → Phone | `381.2 KB` (`381,218 B`) | `256 KiB` | `2 / 2` | `completed` | `250.54s` *(while concurrent)* |
+| 10 | `Patel.png` | Phone → Laptop | `1.13 MB` (`1,125,561 B`) | `512 KiB` | `0 / 3`* | `completed` | `70.09s` |
+| 11 | `Roxy.png` | Phone → Laptop | `1.46 MB` (`1,464,791 B`) | `512 KiB` | `0 / 3`* | `verifying` | `69.28s` |
+| 12 | `SHARANSH (1).png` | Phone → Laptop | `718.5 KB` (`718,521 B`) | `256 KiB` | `0 / 3`* | `completed` | `68.56s` |
+| 13 | `SHARANSH.png` | Phone → Laptop | `712.9 KB` (`712,864 B`) | `256 KiB` | `0 / 3` | `waiting_approval` | `66.79s` |
+| 14 | `ANKUR.png` | Phone → Laptop | `1.13 MB` (`1,129,570 B`) | `512 KiB` | `0 / 3` | `waiting_approval` | `66.46s` |
+| 15 | `Vikram.png` | Phone → Laptop | `944.0 KB` (`943,970 B`) | `256 KiB` | `0 / 4` | `waiting_approval` | `64.81s` |
+| 16 | `Devesh.png` | Phone → Laptop | `939.5 KB` (`939,544 B`) | `256 KiB` | `0 / 4` | `waiting_approval` | `64.09s` |
+| 17 | `Deepak.png` | Phone → Laptop | `929.9 KB` (`929,890 B`) | `256 KiB` | `0 / 4` | `waiting_approval` | `62.87s` |
+
+*\*Note on #10–#12:* `persisted_chunk_count = 0` in Postgres occurred because sender and receiver both emit `transfer:sync-state` on the same `transfer_id` while receiver chunk counts aren't synced back to the sender's recovery row identically until `recovery` sync reconciles.
+
+#### Key Engineering Findings From Test Case 3
+1. **Adaptive Chunking Verified Live:** `1 MiB` (`1,048,576 B`), `512 KiB` (`524,288 B`), and `256 KiB` (`262,144 B`) chunks all selected properly according to file size and storage backend.
+2. **Bidirectional & Multi-File Stability:** Running a `389.9 MB` video stream (`200/372` chunks ACKed) simultaneously alongside 8 reverse transfers cleanly completed & SHA-256 verified 8 files across multiple types (`.docx`, `.png`, `.mp3`).
+3. **Identified Bottlenecks / UX Findings:**
+   - **No Per-List Filter in Dashboard:** Managing 17+ files in one scrolling list motivated adding a **Transfers & Recovery** filter menu (`All`, `Sending`, `Receiving`, `To Be Saved`).
+   - **Batch Acceptance:** Queuing 8+ files requires tapping **Accept Transfer** per file individually (remaining 5 stayed in `waiting_approval`).
+   - **Single DataChannel Contention:** All concurrent transfers share one `peerlink-data` channel (`4 MiB` HWM), so large `389.9 MB` video chunks contend with smaller files instead of prioritizing small files or staggering queue slots.

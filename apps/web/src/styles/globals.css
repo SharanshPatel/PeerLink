@@ -755,6 +755,74 @@ h4,
   cursor: not-allowed;
 }
 
+/* Transfers & Recovery filter popover */
+.filter-menu-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filter-menu-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 35;
+  min-width: 240px;
+  padding: 8px;
+  background-color: var(--bg-overlay);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  box-shadow: var(--sh-raised);
+  display: grid;
+  gap: 4px;
+  animation: scaleIn var(--dur-fast) var(--ease-standard);
+}
+
+.filter-menu-item {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius-input-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-body);
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard);
+}
+
+.filter-menu-item:hover {
+  background-color: var(--primary-soft);
+}
+
+.filter-menu-item[aria-checked='true'] {
+  background-color: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--text-heading);
+  font-weight: 600;
+  box-shadow: var(--sh-pressed);
+}
+
+.filter-count-pill {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border);
+  color: var(--text-heading);
+}
+
 @media (max-width: 1024px) {
   .pairing-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
