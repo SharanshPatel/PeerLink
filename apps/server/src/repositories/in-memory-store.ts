@@ -69,6 +69,27 @@ export class InMemoryDataStore implements DataStore {
     return expiredIds;
   }
 
+  public async purgeStaleRooms(cutoff: Date): Promise<number> {
+    let removed = 0;
+    for (const [id, r] of this.rooms.entries()) {
+      if (r.status !== 'expired' && r.status !== 'terminated') continue;
+      const endedAt = (r.terminatedAt ?? r.expiresAt).getTime();
+      if (endedAt > cutoff.getTime()) continue;
+      const hasTransfers = Array.from(this.transfers.values()).some((t) => t.roomId === id);
+      if (hasTransfers) continue;
+
+      this.rooms.delete(id);
+      for (const [invId, inv] of this.invitations.entries()) {
+        if (inv.roomId === id) this.invitations.delete(invId);
+      }
+      for (const [pKey, p] of this.participants.entries()) {
+        if (p.roomId === id) this.participants.delete(pKey);
+      }
+      removed++;
+    }
+    return removed;
+  }
+
   public async createInvitation(invite: InvitationRecord): Promise<void> {
     this.invitations.set(invite.id, { ...invite });
   }
@@ -171,10 +192,19 @@ export class InMemoryDataStore implements DataStore {
     return r ? { ...r } : null;
   }
 
+  public async deleteTransfer(id: string): Promise<void> {
+    this.transfers.delete(id);
+    this.recoveries.delete(id);
+  }
+
   public async purgeExpiredTransfers(now: Date): Promise<number> {
+    const completedCutoffMs = now.getTime() - 60 * 60_000;
     let count = 0;
     for (const [id, t] of this.transfers.entries()) {
-      if (t.recoveryExpiresAt.getTime() <= now.getTime()) {
+      const isCompletedOld =
+        (t.status === 'completed' || t.status === 'cancelled') &&
+        t.updatedAt.getTime() <= completedCutoffMs;
+      if (t.recoveryExpiresAt.getTime() <= now.getTime() || isCompletedOld) {
         this.transfers.delete(id);
         this.recoveries.delete(id);
         count++;

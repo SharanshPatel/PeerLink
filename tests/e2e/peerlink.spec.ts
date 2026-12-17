@@ -121,8 +121,11 @@ test.describe('PeerLink V1 End-to-End', () => {
       await expect(creatorPage.locator('html')).toHaveAttribute('data-theme', 'light');
       await expect(creatorPage.getByTestId('transfer-status-resumable.bin')).toHaveText('completed');
 
-      // Mobile viewport layout check (no horizontal overflow)
+      // Mobile viewport layout check (dedicated mobile header menu + thumb bar + no horizontal overflow)
       await creatorPage.setViewportSize({ width: 375, height: 812 });
+      await expect(creatorPage.getByTestId('mobile-menu-btn')).toBeVisible();
+      await creatorPage.getByTestId('mobile-menu-btn').click();
+      await expect(creatorPage.getByTestId('mobile-menu-drawer')).toBeVisible();
       const overflowPx = await creatorPage.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth
       );

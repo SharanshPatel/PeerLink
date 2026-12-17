@@ -11,6 +11,7 @@ import {
 } from './recovery-store.js';
 
 export const DEFAULT_RECOVERY_TTL_MS = 24 * 60 * 60 * 1000;
+export const COMPLETED_RECOVERY_TTL_MS = 2 * 60 * 60 * 1000;
 const CHECKPOINT_CHUNK_INTERVAL = 32;
 const CHECKPOINT_TIME_INTERVAL_MS = 1_000;
 
@@ -189,11 +190,19 @@ export class RecoveryManager {
     }
     const entry = await this.getOrLoadCached(transferId);
     if (!entry) return;
+    const nowMs = Date.now();
     entry.record.status = status;
     entry.record.bitsetBytes = entry.bitset.toBytes();
-    entry.record.updatedAt = new Date().toISOString();
+    entry.record.updatedAt = new Date(nowMs).toISOString();
+    if (status === TransferStatus.COMPLETED) {
+      const cappedExpiry = Math.min(
+        Date.parse(entry.record.recoveryExpiresAt) || Infinity,
+        nowMs + COMPLETED_RECOVERY_TTL_MS
+      );
+      entry.record.recoveryExpiresAt = new Date(cappedExpiry).toISOString();
+    }
     entry.dirtyChunks = 0;
-    entry.lastFlushedAt = Date.now();
+    entry.lastFlushedAt = nowMs;
     await this.metadataStore.put(entry.record);
   }
 
@@ -269,14 +278,47 @@ export class RecoveryManager {
 
   public async purgeExpired(nowMs = Date.now()): Promise<number> {
     const all = await this.metadataStore.listAll();
+    const activeIds = new Set<string>();
     let removed = 0;
     for (const rec of all) {
       if (Date.parse(rec.recoveryExpiresAt) <= nowMs) {
         await this.deleteTransfer(rec.transferId);
         removed++;
+      } else {
+        activeIds.add(rec.transferId);
       }
     }
+
+    // Sweep orphaned storage entries (e.g. .part files after a crash before metadata flush)
+    if (this.storage.listTransferIds) {
+      const storedIds = await this.storage.listTransferIds().catch(() => []);
+      for (const storedId of storedIds) {
+        if (!activeIds.has(storedId)) {
+          await this.storage.deleteTransfer(storedId).catch(() => undefined);
+          removed++;
+        }
+      }
+    }
+
     return removed;
+  }
+
+  public async evictCompletedTransfers(excludeTransferId?: string): Promise<string[]> {
+    const all = await this.metadataStore.listAll();
+    const completed = all
+      .filter(
+        (rec) =>
+          rec.status === TransferStatus.COMPLETED &&
+          rec.transferId !== excludeTransferId
+      )
+      .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt));
+
+    const evicted: string[] = [];
+    for (const rec of completed) {
+      await this.deleteTransfer(rec.transferId);
+      evicted.push(rec.transferId);
+    }
+    return evicted;
   }
 
   public async deleteTransfer(transferId: string): Promise<void> {

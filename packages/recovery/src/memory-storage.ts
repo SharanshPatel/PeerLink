@@ -87,6 +87,10 @@ export class MemoryChunkStorage implements ChunkStorageAdapter {
     this.transfers.delete(transferId);
   }
 
+  public async listTransferIds(): Promise<string[]> {
+    return Array.from(this.transfers.keys());
+  }
+
   public async getQuotaInfo(): Promise<StorageQuotaInfo> {
     let usage = 0;
     for (const map of this.transfers.values()) {

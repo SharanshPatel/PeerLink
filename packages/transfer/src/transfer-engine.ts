@@ -9,7 +9,11 @@ import {
   encodeControlMessage,
   type ControlMessage
 } from '@peerlink/protocol';
-import { DEFAULT_RECOVERY_TTL_MS, RecoveryManager } from '@peerlink/recovery';
+import {
+  COMPLETED_RECOVERY_TTL_MS,
+  DEFAULT_RECOVERY_TTL_MS,
+  RecoveryManager
+} from '@peerlink/recovery';
 import {
   ChunkBitset,
   PeerLinkError,
@@ -40,6 +44,7 @@ export interface TransferSnapshot {
   recoveryToken: string;
   recoveryExpiresAt: string;
   needsSenderFileReattach: boolean;
+  stagingCleared?: boolean | undefined;
   verifiedSha256?: string | undefined;
   errorCode?: PeerLinkErrorCode | undefined;
   errorMessage?: string | undefined;
@@ -350,18 +355,28 @@ export class TransferEngine {
     const entry = this.requireTransfer(transferId);
     if (entry.snapshot.direction !== 'receive') return;
 
-    const quota = await this.recovery.storage.getQuotaInfo();
+    let quota = await this.recovery.storage.getQuotaInfo();
     if (quota.availableBytes !== null && quota.availableBytes < entry.snapshot.fileSize) {
-      await this.failTransfer(
-        entry,
-        PeerLinkErrorCode.STORAGE_UNAVAILABLE,
-        'Insufficient browser storage quota for incoming file.',
-        true
-      );
-      throw new PeerLinkError(
-        PeerLinkErrorCode.STORAGE_UNAVAILABLE,
-        'Insufficient browser storage quota for incoming file.'
-      );
+      await this.purgeExpiredTransfers();
+      quota = await this.recovery.storage.getQuotaInfo();
+      if (quota.availableBytes !== null && quota.availableBytes < entry.snapshot.fileSize) {
+        const evictedIds = await this.recovery.evictCompletedTransfers(transferId);
+        for (const id of evictedIds) {
+          const evictedEntry = this.transfers.get(id);
+          if (evictedEntry) {
+            evictedEntry.snapshot.stagingCleared = true;
+          }
+        }
+        if (evictedIds.length > 0) {
+          this.emitSnapshots();
+        }
+        quota = await this.recovery.storage.getQuotaInfo();
+      }
+      if (quota.availableBytes !== null && quota.availableBytes < entry.snapshot.fileSize) {
+        const msg = `Insufficient browser storage (${quota.availableBytes} bytes free, ${entry.snapshot.fileSize} bytes needed). Save and clear completed transfers to free space.`;
+        await this.failTransfer(entry, PeerLinkErrorCode.STORAGE_UNAVAILABLE, msg, true);
+        throw new PeerLinkError(PeerLinkErrorCode.STORAGE_UNAVAILABLE, msg);
+      }
     }
 
     await this.recovery.createReceiverRecord({
@@ -551,6 +566,37 @@ export class TransferEngine {
       entry.snapshot.fileSize,
       targetHandle
     );
+  }
+
+  public async markTransferSavedAndCleanup(transferId: string): Promise<void> {
+    await this.recovery.deleteTransfer(transferId);
+    const entry = this.transfers.get(transferId);
+    if (entry) {
+      entry.snapshot.stagingCleared = true;
+      this.emitSnapshots();
+    }
+  }
+
+  public async purgeExpiredTransfers(nowMs = Date.now()): Promise<number> {
+    const removed = await this.recovery.purgeExpired(nowMs);
+    let evictedFromView = false;
+    for (const [id, entry] of this.transfers.entries()) {
+      const s = entry.snapshot.status;
+      if (
+        s !== TransferStatus.TRANSFERRING &&
+        s !== TransferStatus.VERIFYING &&
+        s !== TransferStatus.RESUMING &&
+        s !== TransferStatus.PREPARING &&
+        Date.parse(entry.snapshot.recoveryExpiresAt) <= nowMs
+      ) {
+        this.transfers.delete(id);
+        evictedFromView = true;
+      }
+    }
+    if (evictedFromView) {
+      this.emitSnapshots();
+    }
+    return removed;
   }
 
   public dispose(): void {
@@ -873,6 +919,12 @@ export class TransferEngine {
             entry.snapshot.status = TransferStatus.COMPLETED;
             entry.snapshot.verifiedSha256 = computed;
             entry.snapshot.etaSeconds = 0;
+            entry.snapshot.recoveryExpiresAt = new Date(
+              Math.min(
+                Date.parse(entry.snapshot.recoveryExpiresAt) || Infinity,
+                Date.now() + COMPLETED_RECOVERY_TTL_MS
+              )
+            ).toISOString();
             await this.recovery.updateStatus(msg.transferId, TransferStatus.COMPLETED);
             this.emitSnapshots();
 
@@ -904,6 +956,12 @@ export class TransferEngine {
           entry.snapshot.status = TransferStatus.COMPLETED;
           entry.snapshot.verifiedSha256 = msg.computedSha256;
           entry.snapshot.etaSeconds = 0;
+          entry.snapshot.recoveryExpiresAt = new Date(
+            Math.min(
+              Date.parse(entry.snapshot.recoveryExpiresAt) || Infinity,
+              Date.now() + COMPLETED_RECOVERY_TTL_MS
+            )
+          ).toISOString();
           await this.recovery.updateStatus(msg.transferId, TransferStatus.COMPLETED);
           this.emitSnapshots();
           await this.sendControl({
@@ -943,28 +1001,36 @@ export class TransferEngine {
     const entry = this.transfers.get(header.transferId);
     if (!entry || entry.snapshot.direction !== 'receive') return;
 
+    if (
+      entry.snapshot.status === TransferStatus.CANCELLED ||
+      entry.snapshot.status === TransferStatus.COMPLETED
+    ) {
+      return;
+    }
+
+    if (header.chunkIndex < 0 || header.chunkIndex >= entry.snapshot.totalChunks) {
+      await this.sendChunkRetry(header.transferId, header.chunkIndex, 'Chunk index out of bounds');
+      return;
+    }
+
+    const expectedLen = this.expectedChunkLength(entry.snapshot, header.chunkIndex);
+    if (payload.length !== expectedLen) {
+      await this.sendChunkRetry(header.transferId, header.chunkIndex, 'Unexpected chunk length');
+      return;
+    }
+
+    // Pipeline SHA-256 verification before entering the serialized disk-write chain
+    const validDigest = await this.integrity.verifyChunk(payload, header.chunkSha256);
+    if (!validDigest) {
+      await this.sendChunkRetry(header.transferId, header.chunkIndex, 'Chunk SHA-256 mismatch');
+      return;
+    }
+
     entry.writeChain = entry.writeChain.then(async () => {
       if (
         entry.snapshot.status === TransferStatus.CANCELLED ||
         entry.snapshot.status === TransferStatus.COMPLETED
       ) {
-        return;
-      }
-
-      if (header.chunkIndex < 0 || header.chunkIndex >= entry.snapshot.totalChunks) {
-        await this.sendChunkRetry(header.transferId, header.chunkIndex, 'Chunk index out of bounds');
-        return;
-      }
-
-      const expectedLen = this.expectedChunkLength(entry.snapshot, header.chunkIndex);
-      if (payload.length !== expectedLen) {
-        await this.sendChunkRetry(header.transferId, header.chunkIndex, 'Unexpected chunk length');
-        return;
-      }
-
-      const validDigest = await this.integrity.verifyChunk(payload, header.chunkSha256);
-      if (!validDigest) {
-        await this.sendChunkRetry(header.transferId, header.chunkIndex, 'Chunk SHA-256 mismatch');
         return;
       }
 
@@ -1310,6 +1376,15 @@ export class TransferEngine {
   private chooseChunkSize(fileSize: number): number {
     if (this.explicitDefaultChunkSize !== undefined) {
       return this.explicitDefaultChunkSize;
+    }
+    if (this.recovery.storage.backend === 'indexeddb') {
+      // Minimize per-chunk IndexedDB transaction overhead over HTTP LAN sessions
+      if (fileSize >= 8 * 1024 * 1024) {
+        return 1_048_576; // 1 MiB for >= 8 MiB
+      }
+      if (fileSize >= 1024 * 1024) {
+        return 524_288; // 512 KiB for 1–8 MiB
+      }
     }
     if (fileSize >= 512 * 1024 * 1024) {
       return 1_048_576; // 1 MiB for >= 512 MiB

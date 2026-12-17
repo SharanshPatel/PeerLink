@@ -155,6 +155,17 @@ export class PostgresDataStore implements DataStore {
     return ids;
   }
 
+  public async purgeStaleRooms(cutoff: Date): Promise<number> {
+    const res = await this.db.query(
+      `DELETE FROM rooms r
+       WHERE r.status IN ('expired', 'terminated')
+         AND COALESCE(r.terminated_at, r.expires_at) <= $1
+         AND NOT EXISTS (SELECT 1 FROM transfers t WHERE t.room_id = r.id)`,
+      [cutoff]
+    );
+    return res.rowCount ?? 0;
+  }
+
   public async createInvitation(invite: InvitationRecord): Promise<void> {
     await this.db.query(
       `INSERT INTO invitations (id, room_id, token_hash, status, created_at, expires_at, used_at)
@@ -373,10 +384,17 @@ export class PostgresDataStore implements DataStore {
     };
   }
 
+  public async deleteTransfer(id: string): Promise<void> {
+    await this.db.query('DELETE FROM transfers WHERE id = $1', [id]);
+  }
+
   public async purgeExpiredTransfers(now: Date): Promise<number> {
+    const completedCutoff = new Date(now.getTime() - 60 * 60_000);
     const res = await this.db.query(
-      'DELETE FROM transfers WHERE recovery_expires_at <= $1',
-      [now]
+      `DELETE FROM transfers
+       WHERE recovery_expires_at <= $1
+          OR (status IN ('completed', 'cancelled') AND updated_at <= $2)`,
+      [now, completedCutoff]
     );
     return res.rowCount ?? 0;
   }

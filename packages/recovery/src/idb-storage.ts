@@ -1,5 +1,9 @@
 import { PeerLinkError, PeerLinkErrorCode } from '@peerlink/shared';
-import type { ChunkStorageAdapter, StorageQuotaInfo } from './chunk-storage.js';
+import {
+  openRelaxedReadWriteTransaction,
+  type ChunkStorageAdapter,
+  type StorageQuotaInfo
+} from './chunk-storage.js';
 
 const IDB_NAME = 'peerlink-chunks-db';
 const IDB_VERSION = 1;
@@ -40,7 +44,7 @@ export class IndexedDbChunkStorage implements ChunkStorageAdapter {
     };
 
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const tx = openRelaxedReadWriteTransaction(db, STORE_NAME);
       const store = tx.objectStore(STORE_NAME);
       store.put(row);
       tx.oncomplete = () => resolve();
@@ -133,7 +137,7 @@ export class IndexedDbChunkStorage implements ChunkStorageAdapter {
   public async deleteTransfer(transferId: string): Promise<void> {
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const tx = openRelaxedReadWriteTransaction(db, STORE_NAME);
       const index = tx.objectStore(STORE_NAME).index('byTransfer');
       const cursorReq = index.openKeyCursor(IDBKeyRange.only(transferId));
       cursorReq.onsuccess = () => {
@@ -145,6 +149,28 @@ export class IndexedDbChunkStorage implements ChunkStorageAdapter {
       };
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  public async listTransferIds(): Promise<string[]> {
+    const db = await this.openDb();
+    return new Promise<string[]>((resolve, reject) => {
+      const ids: string[] = [];
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const index = tx.objectStore(STORE_NAME).index('byTransfer');
+      const cursorReq = index.openKeyCursor(null, 'nextunique');
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (cursor) {
+          if (typeof cursor.key === 'string') {
+            ids.push(cursor.key);
+          }
+          cursor.continue();
+        } else {
+          resolve(ids);
+        }
+      };
+      cursorReq.onerror = () => reject(cursorReq.error);
     });
   }
 

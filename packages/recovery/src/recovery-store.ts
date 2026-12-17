@@ -1,6 +1,7 @@
 import type { FileFingerprint } from '@peerlink/integrity';
 import type { TransferStatus } from '@peerlink/protocol';
 import { PeerLinkError, PeerLinkErrorCode } from '@peerlink/shared';
+import { openRelaxedReadWriteTransaction } from './chunk-storage.js';
 
 export interface RecoveryRecord {
   transferId: string;
@@ -67,7 +68,7 @@ export class IndexedDbRecoveryMetadataStore implements RecoveryMetadataStore {
   public async put(record: RecoveryRecord): Promise<void> {
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(META_STORE_NAME, 'readwrite');
+      const tx = openRelaxedReadWriteTransaction(db, META_STORE_NAME);
       tx.objectStore(META_STORE_NAME).put({
         ...record,
         bitsetBytes: new Uint8Array(record.bitsetBytes)
@@ -100,7 +101,7 @@ export class IndexedDbRecoveryMetadataStore implements RecoveryMetadataStore {
   public async delete(transferId: string): Promise<void> {
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(META_STORE_NAME, 'readwrite');
+      const tx = openRelaxedReadWriteTransaction(db, META_STORE_NAME);
       tx.objectStore(META_STORE_NAME).delete(transferId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);

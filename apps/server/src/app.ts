@@ -2,8 +2,8 @@ import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import { Pool } from 'pg';
 import { loadConfig, type ServerConfig } from './config.js';
+import { createPgPool } from './db/pool.js';
 import { runMigrations } from './db/migrator.js';
 import type { DataStore } from './repositories/interfaces.js';
 import { InMemoryDataStore } from './repositories/in-memory-store.js';
@@ -21,7 +21,9 @@ export interface PeerLinkServerInstance {
   roomService: RoomService;
   turnService: TurnService;
   gateway: SignalingGateway;
-  runSweep: (now?: Date) => Promise<{ expiredRooms: string[]; purgedTransfers: number }>;
+  runSweep: (
+    now?: Date
+  ) => Promise<{ expiredRooms: string[]; purgedTransfers: number; purgedRooms: number }>;
   close: () => Promise<void>;
 }
 
@@ -36,7 +38,7 @@ export async function createPeerLinkServer(options?: {
   if (options?.store) {
     store = options.store;
   } else if (config.DATABASE_URL) {
-    const pool = new Pool({ connectionString: config.DATABASE_URL });
+    const pool = createPgPool(config.DATABASE_URL);
     await runMigrations(pool);
     store = new PostgresDataStore(pool);
   } else {
@@ -47,6 +49,7 @@ export async function createPeerLinkServer(options?: {
   const turnService = new TurnService(config);
 
   const app = express();
+  app.set('trust proxy', 1);
   app.use(helmet());
   const originValidator = createOriginValidator(config.CLIENT_ORIGIN);
   app.use(
@@ -82,8 +85,11 @@ export async function createPeerLinkServer(options?: {
       gateway?.notifyRoomExpired(roomId);
     }
     const purgedTransfers = await store.purgeExpiredTransfers(now);
-    return { expiredRooms, purgedTransfers };
+    const purgedRooms = await store.purgeStaleRooms(new Date(now.getTime() - 24 * 60 * 60_000));
+    return { expiredRooms, purgedTransfers, purgedRooms };
   };
+
+  await runSweep().catch(() => undefined);
 
   const sweepTimer = setInterval(() => {
     void runSweep().catch(() => undefined);

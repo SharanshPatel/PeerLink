@@ -1,5 +1,5 @@
-import 'dotenv/config';
-import { Pool } from 'pg';
+import '../env.js';
+import { createPgPool } from './pool.js';
 import { runMigrations } from './migrator.js';
 
 async function main() {
@@ -7,7 +7,7 @@ async function main() {
   if (!connectionString) {
     throw new Error('DATABASE_URL is required to run migrations.');
   }
-  const pool = new Pool({ connectionString });
+  const pool = createPgPool(connectionString);
   try {
     const applied = await runMigrations(pool);
     console.log('Migrations complete:', applied.length ? applied : 'up to date');

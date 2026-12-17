@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './env.js';
 import { createPeerLinkServer } from './app.js';
 import { loadConfig } from './config.js';
 

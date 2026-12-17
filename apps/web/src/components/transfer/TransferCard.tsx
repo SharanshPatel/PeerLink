@@ -265,13 +265,23 @@ export function TransferCard({
 
         {t.direction === 'receive' && t.status === TransferStatus.COMPLETED && (
           <Button
-            variant="primary"
+            variant={t.stagingCleared ? 'secondary' : 'primary'}
             size="sm"
+            disabled={Boolean(t.stagingCleared)}
             data-testid={`save-transfer-${t.fileName}`}
             onClick={() => onSaveFile(t.transferId)}
           >
-            <Download size={15} strokeWidth={2} aria-hidden="true" />
-            <span>Save File</span>
+            {t.stagingCleared ? (
+              <>
+                <CheckCircle2 size={15} strokeWidth={2} aria-hidden="true" />
+                <span>Saved &middot; Local buffer freed</span>
+              </>
+            ) : (
+              <>
+                <Download size={15} strokeWidth={2} aria-hidden="true" />
+                <span>Save File</span>
+              </>
+            )}
           </Button>
         )}
       </div>

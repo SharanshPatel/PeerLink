@@ -77,6 +77,7 @@ export interface DataStore {
     patch: Partial<Pick<RoomRecord, 'status' | 'expiresAt' | 'terminatedAt'>>
   ): Promise<void>;
   expireStaleRooms(now: Date): Promise<string[]>;
+  purgeStaleRooms(cutoff: Date): Promise<number>;
 
   createInvitation(invite: InvitationRecord): Promise<void>;
   findInvitationByTokenHash(tokenHash: string): Promise<InvitationRecord | null>;
@@ -104,6 +105,7 @@ export interface DataStore {
   upsertTransfer(transfer: TransferRecord, recovery: TransferRecoveryRecord): Promise<void>;
   findTransferById(id: string): Promise<TransferRecord | null>;
   findTransferRecovery(transferId: string): Promise<TransferRecoveryRecord | null>;
+  deleteTransfer(id: string): Promise<void>;
   purgeExpiredTransfers(now: Date): Promise<number>;
 
   close(): Promise<void>;

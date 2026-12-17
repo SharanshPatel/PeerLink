@@ -116,8 +116,10 @@ export function createApiRouter(deps: {
         token,
         body.participantSessionId
       );
-      deps.getGateway()?.notifyApprovalResult(room, body.participantSessionId, true);
-      res.json({ room });
+      const updatedRoom =
+        (await deps.getGateway()?.notifyApprovalResult(room, body.participantSessionId, true)) ??
+        room;
+      res.json({ room: updatedRoom });
     } catch (err) {
       next(err);
     }
@@ -132,7 +134,7 @@ export function createApiRouter(deps: {
         token,
         body.participantSessionId
       );
-      deps.getGateway()?.notifyApprovalResult(
+      await deps.getGateway()?.notifyApprovalResult(
         room,
         body.participantSessionId,
         false,

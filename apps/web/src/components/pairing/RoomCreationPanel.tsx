@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Check, Copy, QrCode } from 'lucide-react';
+import { triggerHaptic } from '../../utils/haptics';
 import { Button } from '../ui/Button';
 
 export interface RoomCreationPanelProps {
@@ -14,6 +15,7 @@ export function RoomCreationPanel({ roomCode, inviteUrl, qrDataUrl }: RoomCreati
   const handleCopy = async () => {
     try {
       await navigator.clipboard?.writeText(inviteUrl);
+      triggerHaptic('success');
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -69,6 +71,7 @@ export function RoomCreationPanel({ roomCode, inviteUrl, qrDataUrl }: RoomCreati
           <Button
             variant="secondary"
             size="sm"
+            fullWidthMobile
             data-testid="copy-invite-btn"
             onClick={() => void handleCopy()}
           >

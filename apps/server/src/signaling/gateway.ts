@@ -39,6 +39,7 @@ export class SignalingGateway {
   private readonly roomService: RoomService;
   private readonly store: DataStore;
   private readonly signalBuffer = new Map<string, Map<string, BufferedSignal>>();
+  private readonly activeSockets = new Map<string, string>();
 
   constructor(
     httpServer: HttpServer,
@@ -103,20 +104,43 @@ export class SignalingGateway {
     });
   }
 
-  public notifyApprovalResult(
+  public async notifyApprovalResult(
     room: RoomSnapshot,
     participantSessionId: string,
     approved: boolean,
     reason?: string
-  ): void {
+  ): Promise<RoomSnapshot> {
+    let latestRoom = room;
+    if (approved && this.activeSockets.has(`${room.roomId}:${participantSessionId}`)) {
+      await this.store.updateParticipantStatus(
+        room.roomId,
+        participantSessionId,
+        ParticipantConnectionStatus.CONNECTED
+      );
+      const refreshedRoom = await this.store.findRoomById(room.roomId);
+      const participants = await this.store.listParticipantsByRoom(room.roomId);
+      if (
+        refreshedRoom &&
+        participants.length === 2 &&
+        participants.every((p) => p.connectionStatus === ParticipantConnectionStatus.CONNECTED)
+      ) {
+        await this.store.updateRoom(refreshedRoom.id, { status: RoomStatus.ACTIVE });
+        refreshedRoom.status = RoomStatus.ACTIVE;
+      }
+      if (refreshedRoom) {
+        latestRoom = this.roomService.toSnapshot(refreshedRoom, participants);
+      }
+    }
+
     this.io
-      .to(this.sessionChannel(room.roomId, participantSessionId))
+      .to(this.sessionChannel(latestRoom.roomId, participantSessionId))
       .emit('room:approval-result', {
-        roomId: room.roomId,
+        roomId: latestRoom.roomId,
         approved,
         ...(reason !== undefined ? { reason } : {})
       });
-    this.broadcastRoomUpdate(room);
+    this.broadcastRoomUpdate(latestRoom);
+    return latestRoom;
   }
 
   public notifyRoomExpired(roomId: string): void {
@@ -148,6 +172,10 @@ export class SignalingGateway {
     socket: Socket<SignalingClientToServerEvents, SignalingServerToClientEvents>
   ): Promise<void> {
     const auth = socket.data.auth as SocketAuth;
+    const socketKey = `${auth.roomId}:${auth.sessionId}`;
+    this.activeSockets.set(socketKey, socket.id);
+    this.signalBuffer.get(auth.roomId)?.delete(auth.sessionId);
+
     await socket.join(this.roomChannel(auth.roomId));
     await socket.join(this.sessionChannel(auth.roomId, auth.sessionId));
 
@@ -179,8 +207,29 @@ export class SignalingGateway {
         return;
       }
       try {
+        const currentParticipant = await this.store.findParticipant(roomId, auth.sessionId);
+        if (
+          currentParticipant &&
+          currentParticipant.connectionStatus === ParticipantConnectionStatus.APPROVED
+        ) {
+          await this.store.updateParticipantStatus(
+            roomId,
+            auth.sessionId,
+            ParticipantConnectionStatus.CONNECTED
+          );
+          const r = await this.store.findRoomById(roomId);
+          const participants = await this.store.listParticipantsByRoom(roomId);
+          if (
+            r &&
+            participants.length === 2 &&
+            participants.every((p) => p.connectionStatus === ParticipantConnectionStatus.CONNECTED)
+          ) {
+            await this.store.updateRoom(r.id, { status: RoomStatus.ACTIVE });
+          }
+        }
         const { room } = await this.roomService.getRoomForParticipant(roomId, auth.sessionToken);
         ack?.({ ok: true, room });
+        this.broadcastRoomUpdate(room);
         this.replayBufferedSignals(socket, roomId, auth.sessionId);
       } catch (err) {
         ack?.({ ok: false, error: err instanceof Error ? err.message : 'Error' });
@@ -236,7 +285,16 @@ export class SignalingGateway {
       if (!parsed.success || parsed.data.roomId !== auth.roomId) return;
       if (!(await this.isAuthorizedForRtc(auth))) return;
       const d = parsed.data;
+      if (d.status === 'cancelled') {
+        await this.store.deleteTransfer(d.transferId);
+        return;
+      }
       const now = new Date();
+      const rawExpiryMs = Date.parse(d.recoveryExpiresAt);
+      const effectiveExpiry =
+        d.status === 'completed'
+          ? new Date(Math.min(rawExpiryMs || Infinity, now.getTime() + 60 * 60_000))
+          : new Date(rawExpiryMs);
       await this.store.upsertTransfer(
         {
           id: d.transferId,
@@ -252,7 +310,7 @@ export class SignalingGateway {
           integrityMetadata: d.integrityMetadata ?? null,
           createdAt: now,
           updatedAt: now,
-          recoveryExpiresAt: new Date(d.recoveryExpiresAt)
+          recoveryExpiresAt: effectiveExpiry
         },
         {
           transferId: d.transferId,
@@ -266,6 +324,11 @@ export class SignalingGateway {
     });
 
     socket.on('disconnect', async () => {
+      const socketKey = `${auth.roomId}:${auth.sessionId}`;
+      if (this.activeSockets.get(socketKey) !== socket.id) {
+        return;
+      }
+      this.activeSockets.delete(socketKey);
       const p = await this.store.findParticipant(auth.roomId, auth.sessionId);
       if (!p || p.connectionStatus === ParticipantConnectionStatus.PENDING_APPROVAL) return;
       await this.store.updateParticipantStatus(

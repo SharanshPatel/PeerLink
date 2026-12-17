@@ -169,10 +169,18 @@ describe('@peerlink/server', () => {
     expect(sweep1.purgedTransfers).toBe(0);
     expect(await srv.store.findTransferById(transferId)).not.toBeNull();
 
-    // Advance clock 25 hours -> transfer recovery expires and purges
-    const twentyFiveHoursLater = new Date(now + 25 * 60 * 60_000);
-    const sweep2 = await srv.runSweep(twentyFiveHoursLater);
+    // Advance clock 24h 30m -> transfer recovery expires, room is still <24h past its 1h expiry
+    const twentyFourHalfHoursLater = new Date(now + 24.5 * 60 * 60_000);
+    const sweep2 = await srv.runSweep(twentyFourHalfHoursLater);
     expect(sweep2.purgedTransfers).toBe(1);
+    expect(sweep2.purgedRooms).toBe(0);
     expect(await srv.store.findTransferById(transferId)).toBeNull();
+    expect(await srv.store.findRoomById(room.roomId)).not.toBeNull();
+
+    // Advance clock 26 hours -> stale expired room (>24h past expiry with 0 transfers) is hard-deleted
+    const twentySixHoursLater = new Date(now + 26 * 60 * 60_000);
+    const sweep3 = await srv.runSweep(twentySixHoursLater);
+    expect(sweep3.purgedRooms).toBe(1);
+    expect(await srv.store.findRoomById(room.roomId)).toBeNull();
   });
 });

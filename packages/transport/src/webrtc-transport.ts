@@ -479,8 +479,42 @@ export class WebRtcTransport implements PeerTransport {
     const signaling = this.config.signaling;
     if (!signaling) return;
 
+    const extractFingerprint = (sdp?: string): string | null => {
+      if (!sdp) return null;
+      const match = sdp.match(/^a=fingerprint:(.+)$/m);
+      return match?.[1]?.trim() ?? null;
+    };
+
     const handleDescription = async (description: RTCSessionDescriptionInit) => {
       try {
+        if (description.type === 'offer' && pc.remoteDescription?.sdp) {
+          const prevFp = extractFingerprint(pc.remoteDescription.sdp);
+          const nextFp = extractFingerprint(description.sdp);
+          if (prevFp && nextFp && prevFp !== nextFp && this.config.role !== 'creator') {
+            // Peer created a fresh RTCPeerConnection (e.g., page reload); rebuild cleanly
+            const queuedBeforeReset = [...this.pendingRemoteIceCandidates];
+            await this.initialize(this.config);
+            this.pendingRemoteIceCandidates.push(...queuedBeforeReset);
+            this.setState('connecting');
+            const freshPc = this.pc;
+            if (freshPc) {
+              await freshPc.setRemoteDescription(description);
+              if (this.pendingRemoteIceCandidates.length > 0) {
+                const queued = this.pendingRemoteIceCandidates;
+                this.pendingRemoteIceCandidates = [];
+                for (const candidate of queued) {
+                  await freshPc.addIceCandidate(candidate).catch(() => undefined);
+                }
+              }
+              await freshPc.setLocalDescription();
+              if (freshPc.localDescription) {
+                this.config.signaling?.sendAnswer(freshPc.localDescription);
+              }
+            }
+            return;
+          }
+        }
+
         const readyForOffer =
           !this.makingOffer &&
           (pc.signalingState === 'stable' || this.isSettingRemoteAnswerPending);

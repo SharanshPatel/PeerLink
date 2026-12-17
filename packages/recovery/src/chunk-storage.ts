@@ -42,7 +42,25 @@ export interface ChunkStorageAdapter {
   ): Promise<void>;
   flushTransfer?(transferId: string): Promise<void>;
   deleteTransfer(transferId: string): Promise<void>;
+  listTransferIds?(): Promise<string[]>;
   getQuotaInfo(): Promise<StorageQuotaInfo>;
+}
+
+/**
+ * Opens a relaxed-durability IndexedDB readwrite transaction where supported so
+ * per-chunk persistence avoids synchronous flash fsync stalls on mobile/desktop.
+ */
+export function openRelaxedReadWriteTransaction(
+  db: IDBDatabase,
+  storeName: string
+): IDBTransaction {
+  try {
+    return db.transaction(storeName, 'readwrite', {
+      durability: 'relaxed'
+    } as IDBTransactionOptions);
+  } catch {
+    return db.transaction(storeName, 'readwrite');
+  }
 }
 
 /**

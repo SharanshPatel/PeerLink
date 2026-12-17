@@ -192,6 +192,26 @@ export class OpfsChunkStorage implements ChunkStorageAdapter {
     });
   }
 
+  public async listTransferIds(): Promise<string[]> {
+    try {
+      const dir = await this.getTransferDir();
+      const ids: string[] = [];
+      const iterableDir = dir as FileSystemDirectoryHandle & {
+        keys?: () => AsyncIterable<string>;
+      };
+      if (typeof iterableDir.keys === 'function') {
+        for await (const name of iterableDir.keys()) {
+          if (name.endsWith('.part') && name.length > 5) {
+            ids.push(name.slice(0, -5));
+          }
+        }
+      }
+      return ids;
+    } catch {
+      return [];
+    }
+  }
+
   public async getQuotaInfo(): Promise<StorageQuotaInfo> {
     let availableBytes: number | null = null;
     let usageBytes: number | null = null;

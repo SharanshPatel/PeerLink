@@ -60,6 +60,7 @@ export interface PeerLinkClientSnapshot {
 }
 
 const SESSION_STORAGE_KEY = 'peerlink.activeSession.v1';
+const RECOVERY_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 
 export class PeerLinkClient {
   private readonly api: PeerLinkApiClient;
@@ -75,7 +76,10 @@ export class PeerLinkClient {
 
   private credentials: SessionCredentials | null = null;
   private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private recoverySweepTimer: ReturnType<typeof setInterval> | null = null;
   private webrtcConnecting = false;
+  private initPromise: Promise<void> | null = null;
+  private cachedIceServers: { roomId: string; servers: Awaited<ReturnType<PeerLinkApiClient['getIceServers']>>['iceServers']; fetchedAt: number } | null = null;
   private readonly lastSyncedTransfer = new Map<string, { status: string; atMs: number }>();
   private readonly listeners = new Set<(snap: PeerLinkClientSnapshot) => void>();
 
@@ -118,7 +122,16 @@ export class PeerLinkClient {
     };
   }
 
-  public async initialize(): Promise<void> {
+  public initialize(): Promise<void> {
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = this.doInitialize().catch((err) => {
+      this.initPromise = null;
+      throw err;
+    });
+    return this.initPromise;
+  }
+
+  private async doInitialize(): Promise<void> {
     if (this.state.initialized) return;
 
     const storage = await createBrowserChunkStorage();
@@ -148,6 +161,10 @@ export class PeerLinkClient {
     });
 
     await this.engine.hydrateFromRecovery();
+
+    this.recoverySweepTimer = setInterval(() => {
+      void this.engine?.purgeExpiredTransfers().catch(() => undefined);
+    }, RECOVERY_SWEEP_INTERVAL_MS);
 
     this.state.initialized = true;
     this.state.capabilities = capabilities;
@@ -341,6 +358,9 @@ export class PeerLinkClient {
       try {
         const handle = await pickerWindow.showSaveFilePicker({ suggestedName: snap.fileName });
         await engine.saveReceivedToFileHandle(transferId, handle);
+        await engine.markTransferSavedAndCleanup(transferId);
+        this.state.quota = (await this.storage?.getQuotaInfo().catch(() => null)) ?? this.state.quota;
+        this.emit();
         return;
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -357,7 +377,24 @@ export class PeerLinkClient {
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 5_000);
+
+    const cleanupNow = this.storage?.backend !== 'opfs';
+    if (cleanupNow) {
+      await engine.markTransferSavedAndCleanup(transferId);
+      this.state.quota = (await this.storage?.getQuotaInfo().catch(() => null)) ?? this.state.quota;
+      this.emit();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } else {
+      // OPFS blobs slice the backing .part file, so clean up after download stream finishes
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+        void engine.markTransferSavedAndCleanup(transferId).then(async () => {
+          this.state.quota =
+            (await this.storage?.getQuotaInfo().catch(() => null)) ?? this.state.quota;
+          this.emit();
+        });
+      }, 60_000);
+    }
   }
 
   public clearError(): void {
@@ -367,6 +404,10 @@ export class PeerLinkClient {
 
   public dispose(): void {
     this.stopStatsPolling();
+    if (this.recoverySweepTimer) {
+      clearInterval(this.recoverySweepTimer);
+      this.recoverySweepTimer = null;
+    }
     this.signaling.disconnect();
     this.engine?.dispose();
     void this.transport?.dispose();
@@ -390,6 +431,20 @@ export class PeerLinkClient {
           (p) => p.role === ParticipantRole.PARTICIPANT && p.connectionStatus === 'pending_approval'
         );
         this.state.pendingApprovalSessionId = pending?.sessionId ?? null;
+
+        const other = room.participants.find(
+          (p) => p.sessionId !== this.credentials?.sessionId
+        );
+        if (
+          other?.connectionStatus === 'disconnected' &&
+          !this.webrtcConnecting &&
+          this.transport &&
+          this.transport.getState() !== 'idle' &&
+          this.transport.getState() !== 'closed'
+        ) {
+          void this.transport.close();
+        }
+
         this.emit();
         void this.maybeEstablishWebRtc(room);
       },
@@ -469,10 +524,32 @@ export class PeerLinkClient {
 
     this.webrtcConnecting = true;
     try {
-      const { iceServers } = await this.api.getIceServers(
-        this.credentials.roomId,
-        this.credentials.sessionToken
-      );
+      const currentTransportState = this.transport.getState();
+      if (currentTransportState !== 'idle' && currentTransportState !== 'closed') {
+        await this.transport.close();
+      }
+
+      const now = Date.now();
+      let iceServers =
+        this.cachedIceServers &&
+        this.cachedIceServers.roomId === this.credentials.roomId &&
+        now - this.cachedIceServers.fetchedAt < 300_000
+          ? this.cachedIceServers.servers
+          : null;
+
+      if (!iceServers) {
+        const res = await this.api.getIceServers(
+          this.credentials.roomId,
+          this.credentials.sessionToken
+        );
+        iceServers = res.iceServers;
+        this.cachedIceServers = {
+          roomId: this.credentials.roomId,
+          servers: iceServers,
+          fetchedAt: now
+        };
+      }
+
       await this.transport.initialize({
         role: this.credentials.role,
         iceServers,

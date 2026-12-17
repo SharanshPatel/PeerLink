@@ -1,7 +1,8 @@
+import '../../src/env.js';
 import crypto from 'node:crypto';
-import { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
 import { TransferStatus } from '@peerlink/protocol';
+import { createPgPool } from '../../src/db/pool.js';
 import { runMigrations } from '../../src/db/migrator.js';
 import { PostgresDataStore } from '../../src/repositories/postgres-store.js';
 import { RoomService } from '../../src/services/room-service.js';
@@ -11,7 +12,7 @@ const testDbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
 
 describe.skipIf(!testDbUrl)('@peerlink/server PostgreSQL integration', () => {
   it('runs migrations, enforces constraints, and persists rooms and recovery metadata', async () => {
-    const pool = new Pool({ connectionString: testDbUrl });
+    const pool = createPgPool(testDbUrl!);
     await runMigrations(pool);
     const store = new PostgresDataStore(pool);
     const config = loadConfig({ ...process.env, DATABASE_URL: testDbUrl });

@@ -84,16 +84,21 @@ export function ConnectionStatusPanel({
           display: 'flex',
           alignItems: 'flex-start',
           justifyContent: 'space-between',
-          gap: 12,
+          flexWrap: 'wrap',
+          gap: 10,
           marginBottom: 14
         }}
       >
-        <div>
+        <div style={{ minWidth: 0 }}>
           <div className="type-caption text-muted">Active Room</div>
           <h2
             className="type-h2 tabular-nums"
             data-testid="room-code-display"
-            style={{ letterSpacing: '0.06em' }}
+            style={{
+              letterSpacing: '0.05em',
+              whiteSpace: 'nowrap',
+              fontSize: 'clamp(20px, 5.2vw, 26px)'
+            }}
           >
             {room.roomCode}
           </h2>

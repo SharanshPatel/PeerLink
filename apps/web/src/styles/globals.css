@@ -621,6 +621,140 @@ h4,
   word-break: break-word;
 }
 
+/* Segmented controls (touch-friendly mode switchers) */
+.segmented-control {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 6px;
+  padding: 5px;
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-button);
+  box-shadow: var(--sh-inset);
+}
+
+.segmented-tab {
+  min-height: 44px;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-input-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+.segmented-tab[aria-selected='true'] {
+  background-color: var(--bg-elevated);
+  color: var(--text-heading);
+  border-color: var(--border-strong);
+  box-shadow: var(--sh-raised-sm);
+}
+
+/* Skeleton placeholder shimmer */
+.skeleton-line {
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    var(--bg-inset) 25%,
+    var(--border) 50%,
+    var(--bg-inset) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes skeletonShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+/* Mobile menu drawer */
+.mobile-menu-panel {
+  margin-bottom: var(--space-4);
+  padding: var(--space-4);
+  display: grid;
+  gap: var(--space-4);
+  animation: fadeIn var(--dur-fast) var(--ease-standard);
+}
+
+/* Sticky Thumb-Zone Bottom Bar (<=768px) */
+.mobile-bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 8px;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  background-color: var(--bg-elevated);
+  border-top: 1px solid var(--border-strong);
+  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.14);
+}
+
+.mobile-nav-item {
+  min-height: 48px;
+  padding: 6px 10px;
+  border-radius: var(--radius-button);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  transition:
+    transform var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+.mobile-nav-item:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.mobile-nav-item[data-active='true'] {
+  background-color: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--text-heading);
+  box-shadow: var(--sh-pressed);
+}
+
+.mobile-nav-item-primary {
+  background-color: var(--primary-strong);
+  color: var(--text-on-primary);
+  border-color: var(--primary-strong);
+  box-shadow: var(--sh-raised-sm);
+}
+
+.mobile-nav-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 @media (max-width: 1024px) {
   .pairing-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -630,14 +764,35 @@ h4,
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
   .app-container {
-    padding: var(--space-4) var(--space-3) var(--space-10);
+    padding: var(--space-3) var(--space-3) calc(92px + env(safe-area-inset-bottom, 0px));
   }
   .app-header {
-    flex-direction: column;
-    align-items: stretch;
-    padding: var(--space-3) var(--space-4);
+    gap: 8px;
+    padding: 10px 12px;
+    margin-bottom: var(--space-4);
+  }
+  .app-header .status-pill {
+    padding: 4px 8px;
+    font-size: 11px;
+    gap: 5px;
+  }
+  /* Enforce 7-10mm (48px) minimum touch targets & high sunlight border contrast on mobile */
+  .btn {
+    min-height: 48px;
+    padding: 0 var(--space-4);
+    font-size: 15px;
+  }
+  .btn-sm {
+    min-height: 44px;
+    padding: 0 var(--space-3);
+    font-size: 14px;
+  }
+  .input-field {
+    min-height: 48px;
+    font-size: 16px;
+    border-color: var(--border-strong);
   }
   .pairing-grid {
     grid-template-columns: 1fr;
@@ -648,5 +803,8 @@ h4,
   .type-h1,
   h1 {
     font-size: 26px;
+  }
+  .type-body-lg {
+    font-size: 15px;
   }
 }
