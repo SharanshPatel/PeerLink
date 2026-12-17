@@ -241,26 +241,26 @@ xychart-beta
     title "End-to-End Throughput by Logical Chunk Size (16 MiB, Direct WebRTC + OPFS + SHA-256)"
     x-axis ["256 KiB Chunks (Default)", "512 KiB Chunks"]
     y-axis "Throughput (MB/s)" 0 --> 5
-    bar [4.08, 2.45]
+    bar [4.03, 3.23]
 ```
 
 ```mermaid
 xychart-beta
     title "End-to-End Transfer + Verify Duration (ms, Lower is Better)"
     x-axis ["256 KiB Chunks (Default)", "512 KiB Chunks"]
-    y-axis "Duration (ms)" 0 --> 7000
-    bar [3924, 6537]
+    y-axis "Duration (ms)" 0 --> 6000
+    bar [3970, 4951]
 ```
 
 ### Measured Benchmark Results
 
 | Scenario | Chunk Size | Connect Time | Total Transfer + Verify | Throughput | Path & Storage |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **16 MiB Full Transfer** | `256 KiB` *(default)* | `243 ms` | `3,924 ms` | **`4.08 MB/s` (`34.20 Mbps`)** | Direct P2P · OPFS |
-| **16 MiB Full Transfer** | `512 KiB` | `196 ms` | `6,537 ms` | `2.45 MB/s` (`20.53 Mbps`) | Direct P2P · OPFS |
-| **Pause + Reload + Resume** | `256 KiB` | `580 ms` *(reload + WebRTC reconnect)* | `6,007 ms` *(remaining + verify)* | **7 / 64 chunks preserved (`10.9%` skipped)** | Direct P2P · OPFS |
+| **16 MiB Full Transfer** | `256 KiB` *(64 chunks, default)* | `289 ms` | `3,970 ms` | **`4.03 MB/s` (`33.81 Mbps`)** | Direct P2P · OPFS |
+| **16 MiB Full Transfer** | `512 KiB` *(32 chunks)* | `160 ms` | `4,951 ms` | `3.23 MB/s` (`27.11 Mbps`) | Direct P2P · OPFS |
+| **Pause + Reload + Resume** | `256 KiB` | `593 ms` *(reload + WebRTC reconnect)* | `3,988 ms` *(remaining + verify)* | **18 / 64 chunks preserved (`28.1%` skipped)** | Direct P2P · OPFS |
 
-> **Why `256 KiB` outperformed `512 KiB`:** With an 8-chunk in-flight window and `<= 64 KiB` SCTP sub-frames, `256 KiB` chunks overlap Web Worker SHA-256 hashing and OPFS `createWritable` commits much more evenly, yielding **66.5% higher throughput** than `512 KiB`.
+> **Why `256 KiB` outperformed `512 KiB`:** With an 8-chunk in-flight window and `<= 64 KiB` SCTP sub-frames, `256 KiB` chunks overlap Web Worker SHA-256 hashing and OPFS `createWritable` commits more evenly, yielding **24.8% higher end-to-end throughput** than `512 KiB` (`4.03` vs. `3.23 MB/s`).
 
 ---
 
@@ -287,7 +287,10 @@ PeerLink/
 ├── tsconfig.base.json              # Strict shared TypeScript compiler config
 ├── playwright.config.ts            # Multi-context WebRTC E2E configuration
 ├── .env.example                    # Server & client environment variables
-├── docs/screenshots/               # Light & Dark mode UI snapshots
+├── docs/
+│   ├── ARCHITECTURE.md             # Deep dive into packages, flows, protocol & env vars
+│   ├── DEPLOYMENT_AWS.md           # Supabase/TURN setup & AWS Free Tier deployment plan
+│   └── screenshots/                # Light & Dark mode UI snapshots
 ├── packages/
 │   ├── shared/                     # Errors, ChunkBitset, room-code & crypto helpers
 │   ├── protocol/                   # State machines, Zod schemas, 60B binary frames
@@ -306,7 +309,37 @@ PeerLink/
 
 ---
 
-## Getting Started
+## Starter Guide: How to Start & Create Your First Transfer
+
+Follow these steps to boot PeerLink locally and complete a two-device transfer:
+
+### 1. Start the Servers
+```bash
+npm install
+npm run build
+npm run dev
+```
+This starts both:
+- **Frontend (`@peerlink/web`):** `http://localhost:5173/` (and your Wi-Fi IP, e.g. `http://192.168.x.x:5173/`)
+- **Signaling & API (`@peerlink/server`):** `http://localhost:3001` (defaults to `InMemoryDataStore` if `DATABASE_URL` is unset)
+
+### 2. Create a Room & Pair Two Devices
+1. **On Device A (Creator):** Open `http://localhost:5173/` and click **Create Room**. PeerLink generates a 30-minute room with an 8-character code (`XXXX-XXXX`), a shareable invite URL, and a QR code (using your PC's Wi-Fi IP automatically when opened from `localhost`).
+2. **On Device B (Participant):** Open PeerLink in a second browser window (or scan the QR code from a phone on the same Wi-Fi) and join using the **QR code**, **Invitation Link**, or **8-character Room Code**.
+3. **Approve Access:** On Device A, click **Approve** in the *Participant Requesting Access* panel. Both devices immediately negotiate WebRTC (`peerlink-control` + `peerlink-data`) and display **`connected`**.
+
+### 3. Transfer, Pause & Recover
+1. Drop or choose one or more files in **Send Files** (either device can send or receive).
+2. Click **Accept Transfer** on the receiving device.
+3. Use **Pause**, **Resume**, or test a browser reload mid-transfer—re-attach the original file on the sender and PeerLink resumes only the missing chunks before running whole-file SHA-256 verification.
+
+> **Further Reading:**
+> - [**Full Technical Architecture & Lifecycle Guide**](docs/ARCHITECTURE.md) — Deep explanation of every package, protocol message, OPFS/IndexedDB storage, and environment variable.
+> - [**Database, TURN & AWS Free Tier Deployment Plan**](docs/DEPLOYMENT_AWS.md) — Step-by-step guide for Supabase PostgreSQL, Metered.ca / `coturn` TURN relays, and hosting live on AWS Free Tier.
+
+---
+
+## Getting Started (Environment & Database Setup)
 
 ### Prerequisites
 - **Node.js** `>= 22.0.0` (`npm >= 10.0.0`)

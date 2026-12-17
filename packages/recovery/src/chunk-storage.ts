@@ -40,6 +40,7 @@ export interface ChunkStorageAdapter {
     totalSize: number,
     targetHandle: FileSystemFileHandle
   ): Promise<void>;
+  flushTransfer?(transferId: string): Promise<void>;
   deleteTransfer(transferId: string): Promise<void>;
   getQuotaInfo(): Promise<StorageQuotaInfo>;
 }

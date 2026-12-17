@@ -64,9 +64,14 @@ async function runTransferBenchmark(
 
     const pathText = await creatorPage.getByTestId('transport-path').textContent();
     const storageInfo = await participantPage.getByTestId('capabilities-summary').textContent();
+    const cardText = (await participantPage.getByTestId(`transfer-item-${fileName}`).textContent()) ?? '';
+    const chunkSummary = cardText.match(/Chunks\s+(\d+)\/(\d+)/);
+    const totalChunksUsed = chunkSummary ? Number(chunkSummary[2]) : -1;
+    expect(totalChunksUsed).toBe(Math.ceil(fileSizeBytes / chunkSizeBytes));
 
     return {
       chunkSizeKiB: chunkSizeBytes / 1024,
+      totalChunksUsed,
       fileSizeMiB: fileSizeBytes / (1024 * 1024),
       connectTimeMs,
       totalTransferAndVerifyMs,
@@ -77,7 +82,7 @@ async function runTransferBenchmark(
         (((fileSizeBytes * 8) / 1_000_000) / (totalTransferAndVerifyMs / 1000)).toFixed(2)
       ),
       pathType: pathText?.trim() ?? 'unknown',
-      storageBackend: storageInfo?.match(/Storage:\s*(\w+)/)?.[1] ?? 'unknown'
+      storageBackend: storageInfo?.match(/Storage:\s*(OPFS|IndexedDB|memory)/i)?.[1] ?? 'unknown'
     };
   } finally {
     await creatorCtx.close();
@@ -122,7 +127,17 @@ test('benchmark PeerLink V1 parameters for metrics', async ({ browser }) => {
     await pPage.getByTestId('accept-transfer-recovery-16mb.bin').click();
 
     await expect(cPage.getByTestId('pause-transfer-recovery-16mb.bin')).toBeVisible({ timeout: 10_000 });
-    await cPage.waitForTimeout(300);
+    await expect
+      .poll(
+        async () => {
+          const text =
+            (await pPage.getByTestId('transfer-item-recovery-16mb.bin').textContent()) ?? '';
+          const match = text.match(/Chunks\s+(\d+)\/(\d+)/);
+          return match ? Number(match[1]) : 0;
+        },
+        { timeout: 15_000, intervals: [50] }
+      )
+      .toBeGreaterThanOrEqual(16);
     await cPage.getByTestId('pause-transfer-recovery-16mb.bin').click();
     await expect(cPage.getByTestId('transfer-status-recovery-16mb.bin')).toHaveText('paused', {
       timeout: 10_000

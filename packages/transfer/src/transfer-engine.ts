@@ -73,14 +73,17 @@ interface InternalTransfer {
   writeChain: Promise<void>;
 }
 
-const DEFAULT_MAX_IN_FLIGHT = 8;
-const DEFAULT_HIGH_WATER_MARK = 1_048_576; // 1 MiB
-const DEFAULT_LOW_WATER_MARK = 262_144; // 256 KiB
+const DEFAULT_MAX_IN_FLIGHT = 32;
+const DEFAULT_HIGH_WATER_MARK = 4_194_304; // 4 MiB
+const DEFAULT_LOW_WATER_MARK = 1_048_576; // 1 MiB
+const TELEMETRY_EMIT_INTERVAL_MS = 150;
+const PIPELINE_PREPARE_CONCURRENCY = 4;
 
 export class TransferEngine {
   private readonly transport: PeerTransport;
   private readonly recovery: RecoveryManager;
   private readonly integrity: IntegrityService;
+  private readonly explicitDefaultChunkSize: number | undefined;
   private readonly defaultChunkSize: number;
   private readonly maxInFlight: number;
   private readonly highWaterMark: number;
@@ -89,11 +92,14 @@ export class TransferEngine {
   private readonly transfers = new Map<string, InternalTransfer>();
   private readonly listeners = new Set<(snapshots: TransferSnapshot[]) => void>();
   private readonly unsubscribes: Unsubscribe[] = [];
+  private telemetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeLockRelease: (() => void) | null = null;
 
   constructor(options: TransferEngineOptions) {
     this.transport = options.transport;
     this.recovery = options.recovery;
     this.integrity = options.integrity;
+    this.explicitDefaultChunkSize = options.defaultChunkSizeBytes;
     this.defaultChunkSize = options.defaultChunkSizeBytes ?? DEFAULT_CHUNK_SIZE_BYTES;
     this.maxInFlight = options.maxInFlightChunks ?? DEFAULT_MAX_IN_FLIGHT;
     this.highWaterMark = options.highWaterMarkBytes ?? DEFAULT_HIGH_WATER_MARK;
@@ -260,7 +266,7 @@ export class TransferEngine {
     }
 
     const transferId = generateUuid();
-    const chunkSize = options?.chunkSize ?? this.defaultChunkSize;
+    const chunkSize = options?.chunkSize ?? this.chooseChunkSize(file.size);
     const totalChunks = file.size === 0 ? 0 : Math.ceil(file.size / chunkSize);
     const recoveryToken = randomTokenBase64Url(24);
     const now = new Date();
@@ -410,6 +416,7 @@ export class TransferEngine {
     }
     entry.snapshot.status = TransferStatus.PAUSED;
     entry.abortController?.abort();
+    await this.recovery.flushRecord(transferId);
     await this.recovery.updateStatus(transferId, TransferStatus.PAUSED);
     this.emitSnapshots();
 
@@ -547,6 +554,11 @@ export class TransferEngine {
   }
 
   public dispose(): void {
+    if (this.telemetryTimer) {
+      clearTimeout(this.telemetryTimer);
+      this.telemetryTimer = null;
+    }
+    this.releaseActiveTransferLock();
     for (const entry of this.transfers.values()) {
       entry.abortController?.abort();
     }
@@ -681,14 +693,17 @@ export class TransferEngine {
         entry.inFlight.delete(msg.chunkIndex);
         const newlyAcked = entry.bitset.set(msg.chunkIndex);
         if (newlyAcked) {
-          await this.recovery.markChunkCompleted(msg.transferId, msg.chunkIndex);
+          await this.recovery.markChunkCompleted(msg.transferId, msg.chunkIndex, true, {
+            deferPersist: true
+          });
           const chunkBytes = this.expectedChunkLength(entry.snapshot, msg.chunkIndex);
-          this.updateTelemetry(entry, chunkBytes);
+          this.updateTelemetry(entry, chunkBytes, true);
         }
         if (
-          entry.bitset.isComplete() &&
+          entry.snapshot.persistedChunks >= entry.snapshot.totalChunks &&
           entry.snapshot.status === TransferStatus.TRANSFERRING
         ) {
+          await this.recovery.flushRecord(msg.transferId);
           await this.finalizeSenderVerification(entry);
         } else {
           void this.pumpSendLoop(entry);
@@ -802,7 +817,8 @@ export class TransferEngine {
         const entry = this.transfers.get(msg.transferId);
         if (!entry || entry.snapshot.direction !== 'receive') return;
         entry.writeChain = entry.writeChain.then(async () => {
-          if (!entry.bitset.isComplete()) {
+          await this.recovery.flushRecord(msg.transferId);
+          if (entry.snapshot.persistedChunks < entry.snapshot.totalChunks) {
             await this.sendControl({
               version: PROTOCOL_VERSION,
               transferId: msg.transferId,
@@ -970,9 +986,13 @@ export class TransferEngine {
           entry.snapshot.chunkSize,
           payload
         );
-        entry.bitset.set(header.chunkIndex);
-        await this.recovery.markChunkCompleted(header.transferId, header.chunkIndex);
-        this.updateTelemetry(entry, payload.length);
+        const newlyPersisted = entry.bitset.set(header.chunkIndex);
+        if (newlyPersisted) {
+          await this.recovery.markChunkCompleted(header.transferId, header.chunkIndex, true, {
+            deferPersist: true
+          });
+          this.updateTelemetry(entry, payload.length, true);
+        }
 
         // Critical reliability rule (Section 5.4): ACK only AFTER persistence succeeds
         await this.sendControl({
@@ -1014,29 +1034,53 @@ export class TransferEngine {
           if (entry.snapshot.status !== TransferStatus.TRANSFERRING) break;
         }
 
-        const chunkIndex = entry.pendingIndices.shift();
-        if (chunkIndex === undefined) break;
-        if (entry.bitset.has(chunkIndex) || entry.inFlight.has(chunkIndex)) continue;
-
-        const start = chunkIndex * entry.snapshot.chunkSize;
-        const end = Math.min(entry.snapshot.fileSize, start + entry.snapshot.chunkSize);
-        const buf = await entry.file.slice(start, end).arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        const digest = await this.integrity.hashChunk(bytes);
-        const frame = encodeChunkFrame(entry.snapshot.transferId, chunkIndex, digest, bytes);
-
-        if (entry.snapshot.status !== TransferStatus.TRANSFERRING) {
-          entry.pendingIndices.unshift(chunkIndex);
-          break;
+        const availableSlots = this.maxInFlight - entry.inFlight.size;
+        const batchSize = Math.min(
+          PIPELINE_PREPARE_CONCURRENCY,
+          availableSlots,
+          entry.pendingIndices.length
+        );
+        const batchIndices: number[] = [];
+        while (batchIndices.length < batchSize && entry.pendingIndices.length > 0) {
+          const idx = entry.pendingIndices.shift();
+          if (idx === undefined) break;
+          if (!entry.bitset.has(idx) && !entry.inFlight.has(idx)) {
+            batchIndices.push(idx);
+          }
         }
+        if (batchIndices.length === 0) continue;
 
-        entry.inFlight.add(chunkIndex);
-        try {
-          await this.transport.sendData(frame);
-        } catch (err) {
-          entry.inFlight.delete(chunkIndex);
-          entry.pendingIndices.unshift(chunkIndex);
-          throw err;
+        const file = entry.file;
+        const prepared = await Promise.all(
+          batchIndices.map(async (chunkIndex) => {
+            const start = chunkIndex * entry.snapshot.chunkSize;
+            const end = Math.min(entry.snapshot.fileSize, start + entry.snapshot.chunkSize);
+            const buf = await file.slice(start, end).arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            const digest = await this.integrity.hashChunk(bytes);
+            const frame = encodeChunkFrame(entry.snapshot.transferId, chunkIndex, digest, bytes);
+            return { chunkIndex, frame };
+          })
+        );
+
+        for (let i = 0; i < prepared.length; i++) {
+          const item = prepared[i]!;
+          if (entry.snapshot.status !== TransferStatus.TRANSFERRING) {
+            for (let j = prepared.length - 1; j >= i; j--) {
+              entry.pendingIndices.unshift(prepared[j]!.chunkIndex);
+            }
+            return;
+          }
+          entry.inFlight.add(item.chunkIndex);
+          try {
+            await this.transport.sendData(item.frame);
+          } catch (err) {
+            entry.inFlight.delete(item.chunkIndex);
+            for (let j = prepared.length - 1; j >= i; j--) {
+              entry.pendingIndices.unshift(prepared[j]!.chunkIndex);
+            }
+            throw err;
+          }
         }
       }
     } catch (err) {
@@ -1111,6 +1155,7 @@ export class TransferEngine {
     entry.snapshot.currentSpeedBps = 0;
     entry.snapshot.etaSeconds = null;
     entry.snapshot.updatedAt = new Date().toISOString();
+    await this.recovery.flushRecord(entry.snapshot.transferId);
     await this.recovery.updateStatus(entry.snapshot.transferId, TransferStatus.INTERRUPTED);
     this.emitSnapshots();
   }
@@ -1142,7 +1187,11 @@ export class TransferEngine {
     }
   }
 
-  private updateTelemetry(entry: InternalTransfer, deltaBytes: number): void {
+  private updateTelemetry(
+    entry: InternalTransfer,
+    deltaBytes: number,
+    incrementPersistedCount = false
+  ): void {
     const now = Date.now();
     entry.bytesSinceLastTick += deltaBytes;
     const elapsedTickSec = Math.max(0.05, (now - entry.lastTickAtMs) / 1000);
@@ -1152,7 +1201,23 @@ export class TransferEngine {
     entry.lastTickAtMs = now;
     entry.bytesSinceLastTick = 0;
 
-    this.recalculateCounts(entry);
+    if (incrementPersistedCount) {
+      entry.snapshot.persistedChunks += 1;
+      entry.snapshot.transferredBytes = Math.min(
+        entry.snapshot.fileSize,
+        entry.snapshot.transferredBytes + deltaBytes
+      );
+      entry.snapshot.remainingBytes = Math.max(
+        0,
+        entry.snapshot.fileSize - entry.snapshot.transferredBytes
+      );
+      entry.snapshot.percentage =
+        entry.snapshot.fileSize === 0
+          ? 100
+          : Math.min(100, (entry.snapshot.transferredBytes / entry.snapshot.fileSize) * 100);
+    } else {
+      this.recalculateCounts(entry);
+    }
 
     const totalElapsedSec =
       entry.startedAtMs !== null ? Math.max(0.05, (now - entry.startedAtMs) / 1000) : 0.05;
@@ -1168,7 +1233,11 @@ export class TransferEngine {
           ? 0
           : null;
     entry.snapshot.updatedAt = new Date(now).toISOString();
-    this.emitSnapshots();
+    if (entry.snapshot.persistedChunks >= entry.snapshot.totalChunks) {
+      this.emitSnapshots();
+    } else {
+      this.scheduleTelemetryEmit();
+    }
   }
 
   private recalculateCounts(entry: InternalTransfer): void {
@@ -1238,8 +1307,73 @@ export class TransferEngine {
     return entry;
   }
 
+  private chooseChunkSize(fileSize: number): number {
+    if (this.explicitDefaultChunkSize !== undefined) {
+      return this.explicitDefaultChunkSize;
+    }
+    if (fileSize >= 512 * 1024 * 1024) {
+      return 1_048_576; // 1 MiB for >= 512 MiB
+    }
+    if (fileSize >= 64 * 1024 * 1024) {
+      return 524_288; // 512 KiB for 64–512 MiB
+    }
+    return this.defaultChunkSize;
+  }
+
+  private scheduleTelemetryEmit(): void {
+    if (this.telemetryTimer) return;
+    this.telemetryTimer = setTimeout(() => {
+      this.telemetryTimer = null;
+      this.emitSnapshotsNow();
+    }, TELEMETRY_EMIT_INTERVAL_MS);
+  }
+
+  private updateBackgroundLock(snapshots: TransferSnapshot[]): void {
+    const hasActive = snapshots.some(
+      (s) =>
+        s.status === TransferStatus.TRANSFERRING ||
+        s.status === TransferStatus.VERIFYING ||
+        s.status === TransferStatus.RESUMING
+    );
+    if (hasActive && !this.activeLockRelease) {
+      const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+      if (locks?.request) {
+        let released = false;
+        void locks
+          .request('peerlink-active-transfer', () => {
+            if (released) return Promise.resolve();
+            return new Promise<void>((resolve) => {
+              this.activeLockRelease = () => {
+                released = true;
+                this.activeLockRelease = null;
+                resolve();
+              };
+            });
+          })
+          .catch(() => undefined);
+      }
+    } else if (!hasActive && this.activeLockRelease) {
+      this.releaseActiveTransferLock();
+    }
+  }
+
+  private releaseActiveTransferLock(): void {
+    const release = this.activeLockRelease;
+    this.activeLockRelease = null;
+    release?.();
+  }
+
   private emitSnapshots(): void {
+    if (this.telemetryTimer) {
+      clearTimeout(this.telemetryTimer);
+      this.telemetryTimer = null;
+    }
+    this.emitSnapshotsNow();
+  }
+
+  private emitSnapshotsNow(): void {
     const snapshots = this.getSnapshots();
+    this.updateBackgroundLock(snapshots);
     for (const cb of this.listeners) {
       cb(snapshots);
     }

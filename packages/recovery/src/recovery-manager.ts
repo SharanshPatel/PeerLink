@@ -11,6 +11,8 @@ import {
 } from './recovery-store.js';
 
 export const DEFAULT_RECOVERY_TTL_MS = 24 * 60 * 60 * 1000;
+const CHECKPOINT_CHUNK_INTERVAL = 32;
+const CHECKPOINT_TIME_INTERVAL_MS = 1_000;
 
 export async function createBrowserChunkStorage(): Promise<ChunkStorageAdapter> {
   if (await OpfsChunkStorage.isSupported()) {
@@ -19,11 +21,19 @@ export async function createBrowserChunkStorage(): Promise<ChunkStorageAdapter> 
   return new IndexedDbChunkStorage();
 }
 
+interface CachedRecoveryEntry {
+  record: RecoveryRecord;
+  bitset: ChunkBitset;
+  dirtyChunks: number;
+  lastFlushedAt: number;
+}
+
 export class RecoveryManager {
   public readonly storage: ChunkStorageAdapter;
   public readonly metadataStore: RecoveryMetadataStore;
   private readonly integrity: IntegrityService;
   private readonly recoveryTtlMs: number;
+  private readonly cache = new Map<string, CachedRecoveryEntry>();
 
   constructor(options: {
     storage: ChunkStorageAdapter;
@@ -51,6 +61,7 @@ export class RecoveryManager {
     recoveryExpiresAt?: string | undefined;
   }): Promise<RecoveryRecord> {
     const now = new Date();
+    const bitset = new ChunkBitset(params.totalChunks);
     const record: RecoveryRecord = {
       transferId: params.transferId,
       direction: 'send',
@@ -62,7 +73,7 @@ export class RecoveryManager {
       lastModified: params.lastModified,
       recoveryToken: params.recoveryToken,
       status: TransferStatus.WAITING_APPROVAL,
-      bitsetBytes: new ChunkBitset(params.totalChunks).toBytes(),
+      bitsetBytes: bitset.toBytes(),
       persistedChunkCount: 0,
       fileFingerprint: params.fileFingerprint,
       fileHandle: params.fileHandle,
@@ -71,6 +82,12 @@ export class RecoveryManager {
       recoveryExpiresAt:
         params.recoveryExpiresAt ?? new Date(now.getTime() + this.recoveryTtlMs).toISOString()
     };
+    this.cache.set(params.transferId, {
+      record,
+      bitset,
+      dirtyChunks: 0,
+      lastFlushedAt: Date.now()
+    });
     await this.metadataStore.put(record);
     return record;
   }
@@ -88,6 +105,7 @@ export class RecoveryManager {
   }): Promise<RecoveryRecord> {
     await this.storage.initTransfer(params.transferId, params.fileSize);
     const now = new Date().toISOString();
+    const bitset = new ChunkBitset(params.totalChunks);
     const record: RecoveryRecord = {
       transferId: params.transferId,
       direction: 'receive',
@@ -99,12 +117,18 @@ export class RecoveryManager {
       lastModified: params.lastModified,
       recoveryToken: params.recoveryToken,
       status: TransferStatus.PREPARING,
-      bitsetBytes: new ChunkBitset(params.totalChunks).toBytes(),
+      bitsetBytes: bitset.toBytes(),
       persistedChunkCount: 0,
       createdAt: now,
       updatedAt: now,
       recoveryExpiresAt: params.recoveryExpiresAt
     };
+    this.cache.set(params.transferId, {
+      record,
+      bitset,
+      dirtyChunks: 0,
+      lastFlushedAt: Date.now()
+    });
     await this.metadataStore.put(record);
     return record;
   }
@@ -112,35 +136,72 @@ export class RecoveryManager {
   public async markChunkCompleted(
     transferId: string,
     chunkIndex: number,
-    extendRetention = true
+    extendRetention = true,
+    options?: { deferPersist?: boolean }
   ): Promise<RecoveryRecord | undefined> {
-    const rec = await this.metadataStore.get(transferId);
-    if (!rec) return undefined;
-    const bitset = new ChunkBitset(rec.totalChunks, rec.bitsetBytes);
-    const changed = bitset.set(chunkIndex);
+    const entry = await this.getOrLoadCached(transferId);
+    if (!entry) return undefined;
+
+    const changed = entry.bitset.set(chunkIndex);
     if (changed) {
-      rec.bitsetBytes = bitset.toBytes();
-      rec.persistedChunkCount = bitset.count();
+      entry.record.persistedChunkCount++;
+      entry.dirtyChunks++;
     }
     const now = Date.now();
-    rec.updatedAt = new Date(now).toISOString();
+    entry.record.updatedAt = new Date(now).toISOString();
     if (extendRetention) {
-      rec.recoveryExpiresAt = new Date(now + this.recoveryTtlMs).toISOString();
+      entry.record.recoveryExpiresAt = new Date(now + this.recoveryTtlMs).toISOString();
     }
-    await this.metadataStore.put(rec);
-    return rec;
+
+    const shouldFlush =
+      !options?.deferPersist ||
+      entry.dirtyChunks >= CHECKPOINT_CHUNK_INTERVAL ||
+      now - entry.lastFlushedAt >= CHECKPOINT_TIME_INTERVAL_MS ||
+      entry.record.persistedChunkCount === entry.record.totalChunks;
+
+    if (shouldFlush) {
+      entry.record.bitsetBytes = entry.bitset.toBytes();
+      entry.dirtyChunks = 0;
+      entry.lastFlushedAt = now;
+      await this.metadataStore.put(entry.record);
+    }
+    return entry.record;
+  }
+
+  public async flushRecord(transferId: string): Promise<void> {
+    await this.storage.flushTransfer?.(transferId);
+    const entry = this.cache.get(transferId);
+    if (!entry || entry.dirtyChunks === 0) return;
+    entry.record.bitsetBytes = entry.bitset.toBytes();
+    entry.dirtyChunks = 0;
+    entry.lastFlushedAt = Date.now();
+    await this.metadataStore.put(entry.record);
   }
 
   public async updateStatus(transferId: string, status: TransferStatus): Promise<void> {
-    const rec = await this.metadataStore.get(transferId);
-    if (!rec) return;
-    rec.status = status;
-    rec.updatedAt = new Date().toISOString();
-    await this.metadataStore.put(rec);
+    if (
+      status === TransferStatus.PAUSED ||
+      status === TransferStatus.INTERRUPTED ||
+      status === TransferStatus.VERIFYING ||
+      status === TransferStatus.COMPLETED
+    ) {
+      await this.storage.flushTransfer?.(transferId);
+    }
+    const entry = await this.getOrLoadCached(transferId);
+    if (!entry) return;
+    entry.record.status = status;
+    entry.record.bitsetBytes = entry.bitset.toBytes();
+    entry.record.updatedAt = new Date().toISOString();
+    entry.dirtyChunks = 0;
+    entry.lastFlushedAt = Date.now();
+    await this.metadataStore.put(entry.record);
   }
 
   public async getRecord(transferId: string): Promise<RecoveryRecord | undefined> {
-    return this.metadataStore.get(transferId);
+    const entry = await this.getOrLoadCached(transferId);
+    if (!entry) return undefined;
+    entry.record.bitsetBytes = entry.bitset.toBytes();
+    return entry.record;
   }
 
   public async getReceivedAndMissingRanges(transferId: string): Promise<{
@@ -148,15 +209,14 @@ export class RecoveryManager {
     receivedRanges: ChunkRange[];
     missingRanges: ChunkRange[];
   }> {
-    const rec = await this.metadataStore.get(transferId);
-    if (!rec) {
+    const entry = await this.getOrLoadCached(transferId);
+    if (!entry) {
       return { persistedChunkCount: 0, receivedRanges: [], missingRanges: [] };
     }
-    const bitset = new ChunkBitset(rec.totalChunks, rec.bitsetBytes);
     return {
-      persistedChunkCount: bitset.count(),
-      receivedRanges: bitset.toReceivedRanges(),
-      missingRanges: bitset.toMissingRanges()
+      persistedChunkCount: entry.record.persistedChunkCount,
+      receivedRanges: entry.bitset.toReceivedRanges(),
+      missingRanges: entry.bitset.toMissingRanges()
     };
   }
 
@@ -164,18 +224,21 @@ export class RecoveryManager {
     transferId: string,
     receivedRanges: ChunkRange[]
   ): Promise<ChunkRange[]> {
-    const rec = await this.metadataStore.get(transferId);
-    if (!rec) return [];
-    const bitset = ChunkBitset.fromRanges(rec.totalChunks, receivedRanges);
-    rec.bitsetBytes = bitset.toBytes();
-    rec.persistedChunkCount = bitset.count();
-    rec.updatedAt = new Date().toISOString();
-    await this.metadataStore.put(rec);
+    const entry = await this.getOrLoadCached(transferId);
+    if (!entry) return [];
+    const bitset = ChunkBitset.fromRanges(entry.record.totalChunks, receivedRanges);
+    entry.bitset = bitset;
+    entry.record.bitsetBytes = bitset.toBytes();
+    entry.record.persistedChunkCount = bitset.count();
+    entry.record.updatedAt = new Date().toISOString();
+    entry.dirtyChunks = 0;
+    entry.lastFlushedAt = Date.now();
+    await this.metadataStore.put(entry.record);
     return bitset.toMissingRanges();
   }
 
   public async validateSenderFile(transferId: string, file: File): Promise<boolean> {
-    const rec = await this.metadataStore.get(transferId);
+    const rec = await this.getRecord(transferId);
     if (!rec || rec.direction !== 'send') return false;
     if (rec.fileFingerprint) {
       return this.integrity.matchesFingerprint(file, rec.fileFingerprint);
@@ -187,10 +250,10 @@ export class RecoveryManager {
     transferId: string,
     fileHandle: FileSystemFileHandle
   ): Promise<void> {
-    const rec = await this.metadataStore.get(transferId);
-    if (!rec) return;
-    rec.fileHandle = fileHandle;
-    await this.metadataStore.put(rec);
+    const entry = await this.getOrLoadCached(transferId);
+    if (!entry) return;
+    entry.record.fileHandle = fileHandle;
+    await this.metadataStore.put(entry.record);
   }
 
   public async listRecoverable(nowMs = Date.now()): Promise<RecoveryRecord[]> {
@@ -217,7 +280,24 @@ export class RecoveryManager {
   }
 
   public async deleteTransfer(transferId: string): Promise<void> {
+    this.cache.delete(transferId);
     await this.storage.deleteTransfer(transferId);
     await this.metadataStore.delete(transferId);
+  }
+
+  private async getOrLoadCached(transferId: string): Promise<CachedRecoveryEntry | undefined> {
+    const cached = this.cache.get(transferId);
+    if (cached) return cached;
+    const rec = await this.metadataStore.get(transferId);
+    if (!rec) return undefined;
+    const bitset = new ChunkBitset(rec.totalChunks, rec.bitsetBytes);
+    const entry: CachedRecoveryEntry = {
+      record: rec,
+      bitset,
+      dirtyChunks: 0,
+      lastFlushedAt: Date.now()
+    };
+    this.cache.set(transferId, entry);
+    return entry;
   }
 }

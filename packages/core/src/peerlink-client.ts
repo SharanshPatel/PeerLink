@@ -76,6 +76,7 @@ export class PeerLinkClient {
   private credentials: SessionCredentials | null = null;
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private webrtcConnecting = false;
+  private readonly lastSyncedTransfer = new Map<string, { status: string; atMs: number }>();
   private readonly listeners = new Set<(snap: PeerLinkClientSnapshot) => void>();
 
   private state: PeerLinkClientSnapshot = {
@@ -536,8 +537,16 @@ export class PeerLinkClient {
     );
     if (!peer) return;
 
+    const now = Date.now();
     for (const t of transfers) {
       if (t.status === 'waiting_approval' && t.direction === 'receive') continue;
+
+      const prev = this.lastSyncedTransfer.get(t.transferId);
+      if (prev && prev.status === t.status && t.status === 'transferring' && now - prev.atMs < 2_000) {
+        continue;
+      }
+      this.lastSyncedTransfer.set(t.transferId, { status: t.status, atMs: now });
+
       const senderSessionId =
         t.direction === 'send' ? this.credentials.sessionId : peer.sessionId;
       const receiverSessionId =

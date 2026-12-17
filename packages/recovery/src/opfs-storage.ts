@@ -3,9 +3,19 @@ import { KeyedMutex, type ChunkStorageAdapter, type StorageQuotaInfo } from './c
 
 const OPFS_DIR_NAME = 'peerlink-transfers';
 
+interface PendingOpfsCall {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+}
+
 export class OpfsChunkStorage implements ChunkStorageAdapter {
   public readonly backend = 'opfs' as const;
   private readonly mutex = new KeyedMutex();
+  private worker: Worker | null = null;
+  private syncSupported: boolean | null = null;
+  private syncInitPromise: Promise<boolean> | null = null;
+  private nextRequestId = 1;
+  private readonly pending = new Map<number, PendingOpfsCall>();
 
   public static async isSupported(): Promise<boolean> {
     if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) {
@@ -25,6 +35,10 @@ export class OpfsChunkStorage implements ChunkStorageAdapter {
   }
 
   public async initTransfer(transferId: string, _totalSize: number): Promise<void> {
+    if (await this.ensureSyncWorker()) {
+      await this.callWorker({ op: 'init', transferId });
+      return;
+    }
     await this.mutex.run(transferId, async () => {
       const dir = await this.getTransferDir();
       await dir.getFileHandle(`${transferId}.part`, { create: true });
@@ -37,6 +51,28 @@ export class OpfsChunkStorage implements ChunkStorageAdapter {
     chunkSize: number,
     data: Uint8Array
   ): Promise<void> {
+    if (await this.ensureSyncWorker()) {
+      try {
+        const copy = new Uint8Array(data);
+        await this.callWorker(
+          {
+            op: 'write',
+            transferId,
+            offset: chunkIndex * chunkSize,
+            data: copy
+          },
+          [copy.buffer]
+        );
+        return;
+      } catch (err) {
+        throw new PeerLinkError(
+          PeerLinkErrorCode.STORAGE_UNAVAILABLE,
+          'Failed to persist chunk via OPFS sync worker.',
+          { recoverable: false, cause: err }
+        );
+      }
+    }
+
     await this.mutex.run(transferId, async () => {
       try {
         const dir = await this.getTransferDir();
@@ -60,12 +96,27 @@ export class OpfsChunkStorage implements ChunkStorageAdapter {
     });
   }
 
+  public async flushTransfer(transferId: string): Promise<void> {
+    if (this.syncSupported && this.worker) {
+      await this.callWorker({ op: 'flush', transferId }).catch(() => undefined);
+    }
+  }
+
   public async readChunk(
     transferId: string,
     chunkIndex: number,
     chunkSize: number,
     expectedLength: number
   ): Promise<Uint8Array> {
+    if (await this.ensureSyncWorker()) {
+      const res = (await this.callWorker({
+        op: 'read',
+        transferId,
+        offset: chunkIndex * chunkSize,
+        length: expectedLength
+      })) as { data: Uint8Array };
+      return res.data;
+    }
     const dir = await this.getTransferDir();
     const fileHandle = await dir.getFileHandle(`${transferId}.part`);
     const file = await fileHandle.getFile();
@@ -80,6 +131,7 @@ export class OpfsChunkStorage implements ChunkStorageAdapter {
     chunkSize: number,
     totalSize: number
   ): AsyncIterable<Uint8Array> {
+    await this.closeSyncHandleIfOpen(transferId);
     const dir = await this.getTransferDir();
     const fileHandle = await dir.getFileHandle(`${transferId}.part`);
     const file = await fileHandle.getFile();
@@ -98,6 +150,7 @@ export class OpfsChunkStorage implements ChunkStorageAdapter {
     totalSize: number,
     mimeType: string
   ): Promise<Blob> {
+    await this.closeSyncHandleIfOpen(transferId);
     const dir = await this.getTransferDir();
     const fileHandle = await dir.getFileHandle(`${transferId}.part`);
     const file = await fileHandle.getFile();
@@ -111,6 +164,7 @@ export class OpfsChunkStorage implements ChunkStorageAdapter {
     totalSize: number,
     targetHandle: FileSystemFileHandle
   ): Promise<void> {
+    await this.closeSyncHandleIfOpen(transferId);
     const writable = await targetHandle.createWritable();
     try {
       for await (const chunk of this.iterateChunks(transferId, totalChunks, chunkSize, totalSize)) {
@@ -124,6 +178,10 @@ export class OpfsChunkStorage implements ChunkStorageAdapter {
   }
 
   public async deleteTransfer(transferId: string): Promise<void> {
+    if (this.syncSupported && this.worker) {
+      await this.callWorker({ op: 'delete', transferId }).catch(() => undefined);
+      return;
+    }
     await this.mutex.run(transferId, async () => {
       try {
         const dir = await this.getTransferDir();
@@ -158,6 +216,74 @@ export class OpfsChunkStorage implements ChunkStorageAdapter {
       usageBytes,
       persisted
     };
+  }
+
+  private async closeSyncHandleIfOpen(transferId: string): Promise<void> {
+    if (this.syncSupported && this.worker) {
+      await this.callWorker({ op: 'close', transferId }).catch(() => undefined);
+    }
+  }
+
+  private async ensureSyncWorker(): Promise<boolean> {
+    if (this.syncSupported !== null) return this.syncSupported;
+    if (this.syncInitPromise) return this.syncInitPromise;
+
+    this.syncInitPromise = (async () => {
+      if (typeof Worker === 'undefined') {
+        this.syncSupported = false;
+        return false;
+      }
+      try {
+        const worker = new Worker(new URL('./opfs.worker.js', import.meta.url), {
+          type: 'module'
+        });
+        worker.onmessage = (event: MessageEvent<{ id: number; ok: boolean; error?: string }>) => {
+          const msg = event.data;
+          const call = this.pending.get(msg.id);
+          if (!call) return;
+          this.pending.delete(msg.id);
+          if (msg.ok) {
+            call.resolve(msg);
+          } else {
+            call.reject(new Error(msg.error ?? 'OPFS worker error'));
+          }
+        };
+        worker.onerror = (err) => {
+          for (const call of this.pending.values()) {
+            call.reject(new Error(err.message || 'OPFS worker crashed'));
+          }
+          this.pending.clear();
+          this.worker = null;
+          this.syncSupported = false;
+        };
+        this.worker = worker;
+        await this.callWorker({ op: 'probe' });
+        this.syncSupported = true;
+        return true;
+      } catch {
+        this.worker?.terminate();
+        this.worker = null;
+        this.syncSupported = false;
+        return false;
+      }
+    })();
+
+    return this.syncInitPromise;
+  }
+
+  private callWorker(
+    payload: Record<string, unknown>,
+    transfer: Transferable[] = []
+  ): Promise<unknown> {
+    const worker = this.worker;
+    if (!worker) {
+      return Promise.reject(new Error('OPFS worker not initialized'));
+    }
+    const id = this.nextRequestId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      worker.postMessage({ id, ...payload }, transfer);
+    });
   }
 
   private async getTransferDir(): Promise<FileSystemDirectoryHandle> {
